@@ -50,6 +50,8 @@ services:
   #     - '${BACKEND_PORT:-3002}:3002'
   #   environment:
   #     - DATABASE_URL=postgresql://peta:peta123@postgres:5432/peta_mcp_gateway?schema=public
+  #     - PETA_CLOUDFLARED_CREDENTIALS_KEY=${PETA_CLOUDFLARED_CREDENTIALS_KEY}
+  #     - PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS=${PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS:-}
   #     - SKILLS_DIR=/data/skills
   #   volumes:
   #     - ./skills:/data/skills    # Skills directory (shared with skillsmcp)

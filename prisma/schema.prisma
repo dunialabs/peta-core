@@ -132,7 +132,7 @@ model DnsConf {
   tunnelId    String @default("") @map("tunnel_id") @db.VarChar(256)
   proxyId     Int    @default(0) @map("proxy_id")
   createdBy   Int    @default(0) @map("created_by")
-  credentials String @default("") @map("credentials") @db.Text // JSON format: stores complete tunnel credentials
+  credentials String @default("") @map("credentials") @db.Text // Versioned authenticated-encryption envelope for tunnel credentials
 
   @@map("dns_conf")
 }

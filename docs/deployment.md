@@ -66,7 +66,7 @@ chmod +x docker-deploy.sh
 The script will:
 
 1. Validate your Docker environment.
-2. Generate deployment secrets such as `JWT_SECRET` and a database password; Peta Auth runtime secrets are provisioned separately and are never generated or printed by this script.
+2. Generate deployment secrets such as `JWT_SECRET`, `PETA_CLOUDFLARED_CREDENTIALS_KEY`, and a database password; Peta Auth runtime secrets are provisioned separately and are never generated or printed by this script.
 3. Create a `docker-compose.yml` and `.env` file.
 4. Validate separately provisioned Peta Auth runtime-secret files when Auth is enabled.
 5. Start PostgreSQL, Peta Core, optional Peta Auth, and optional Cloudflared DDNS.
@@ -226,10 +226,14 @@ Do not rely on a `localhost:3002` OAuth registration when moving the same databa
 | Name         | Required          | Default | Description                                         |
 | ------------ | ----------------- | ------- | --------------------------------------------------- |
 | `JWT_SECRET` | ✓ (in production) | –       | Secret used to sign and verify OAuth access tokens (JWT) issued by Peta Core. |
+| `PETA_CLOUDFLARED_CREDENTIALS_KEY` | ✓ (when Cloudflared credentials are stored) | – | Base64-encoded 32-byte key used only for authenticated encryption of tunnel credentials in PostgreSQL. |
+| `PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS` | During key rotation only | – | Previous Cloudflared credential key; startup re-encrypts matching rows with the active key. |
 
 OAuth 2.0 and multi-tenant settings are also configured via environment variables; refer to `../.env.example` and the API docs for the full list.
 
 > For production deployments, treat `JWT_SECRET` as a high-value key: provision it from your secret manager or KMS, never check it into source control, and rotate it according to your organization’s security policies.
+
+Generate the Cloudflared credential key with `openssl rand -base64 32` and keep it outside database snapshots and backups. On the first startup after this upgrade, Peta Core atomically replaces legacy plaintext `dns_conf.credentials` values with authenticated AES-256-GCM envelopes before accepting Cloudflared operations. Stop older Core workers before this migration so they cannot write new plaintext rows. To rotate the key, set the new active value and the old value in `PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS` for one successful startup, verify startup completed, then remove the previous value. Do not remove the old key before that migration or restore a database snapshot without its matching key; retire or separately protect historical backups that predate encryption.
 
 | Name                                  | Required | Default | Description |
 | ------------------------------------- | -------- | ------- | ----------- |

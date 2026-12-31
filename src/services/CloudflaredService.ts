@@ -11,6 +11,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import { createLogger } from '../logger/index.js';
 import { CLOUDFLARED_CONFIG } from '../config/cloudflaredConfig.js';
+import { CloudflaredCredentialCipher } from '../security/CloudflaredCredentialCipher.js';
 import { CloudflaredDockerService } from './CloudflaredDockerService.js';
 
 const logger = createLogger('CloudflaredService');
@@ -59,6 +60,66 @@ export class CloudflaredService {
   // ==================== Core Business Methods ====================
 
   /**
+   * Encrypt legacy plaintext rows and credentials protected by the previous rotation key.
+   * This must complete before the application accepts Cloudflared operations.
+   */
+  async migrateStoredCredentials(): Promise<void> {
+    const records = await prisma.dnsConf.findMany({
+      where: { credentials: { not: '' } },
+      select: { id: true, credentials: true },
+    });
+    const migrations: Array<{ id: number; previousValue: string; encryptedValue: string }> = [];
+
+    for (const record of records) {
+      let plaintext: string;
+
+      if (!CloudflaredCredentialCipher.isEncrypted(record.credentials)) {
+        plaintext = record.credentials;
+      } else {
+        try {
+          CloudflaredCredentialCipher.decrypt(record.credentials);
+          continue;
+        } catch {
+          plaintext = CloudflaredCredentialCipher.decryptWithPreviousKey(record.credentials);
+        }
+      }
+
+      migrations.push({
+        id: record.id,
+        previousValue: record.credentials,
+        encryptedValue: CloudflaredCredentialCipher.encrypt(plaintext),
+      });
+    }
+
+    if (migrations.length > 0) {
+      await prisma.$transaction(
+        migrations.map((migration) => prisma.dnsConf.updateMany({
+          where: {
+            id: migration.id,
+            credentials: migration.previousValue,
+          },
+          data: { credentials: migration.encryptedValue },
+        })),
+      );
+    }
+
+    const persistedRecords = await prisma.dnsConf.findMany({
+      where: { credentials: { not: '' } },
+      select: { credentials: true },
+    });
+    for (const record of persistedRecords) {
+      if (!CloudflaredCredentialCipher.isEncrypted(record.credentials)) {
+        throw new Error('Cloudflared credential migration left a plaintext database row');
+      }
+      CloudflaredCredentialCipher.decrypt(record.credentials);
+    }
+
+    if (migrations.length > 0) {
+      logger.info({ migratedRecords: migrations.length }, 'Encrypted stored cloudflared credentials');
+    }
+  }
+
+  /**
    * Update cloudflared configuration
    * @param proxyId - Proxy ID
    * @param tunnelId - Tunnel ID
@@ -81,6 +142,7 @@ export class CloudflaredService {
   }> {
     this.assertSafeTunnelId(tunnelId);
     const now = Math.floor(Date.now() / 1000);
+    const encryptedCredentials = CloudflaredCredentialCipher.encrypt(JSON.stringify(credentials));
 
     // Query existing configuration
     const existingRecord = await prisma.dnsConf.findFirst({
@@ -116,7 +178,7 @@ export class CloudflaredService {
           publicIp,
           updateTime: now,
           createdBy: 1, // Mark as created by external API
-          credentials: JSON.stringify(credentials) // Store credentials as JSON string
+          credentials: encryptedCredentials
         }
       });
     } else {
@@ -131,7 +193,7 @@ export class CloudflaredService {
           addtime: now,
           updateTime: now,
           createdBy: 1, // Mark as created by external API
-          credentials: JSON.stringify(credentials) // Store credentials as JSON string
+          credentials: encryptedCredentials
         }
       });
     }
@@ -348,7 +410,7 @@ export class CloudflaredService {
       // Try to regenerate files from database credentials
       if (dnsConf.credentials) {
         try {
-          const credentials = JSON.parse(dnsConf.credentials);
+          const credentials = this.decryptStoredCredentials(dnsConf.credentials);
           await this.generateLocalFiles(tunnelId, credentials, dnsConf.subdomain);
           logger.info({ tunnelId }, 'Regenerated local files from database credentials');
         } catch (error: any) {
@@ -492,7 +554,7 @@ export class CloudflaredService {
     // 3. Check if we have credentials in database
     if (dnsConf.credentials) {
       try {
-        const credentials = JSON.parse(dnsConf.credentials);
+        const credentials = this.decryptStoredCredentials(dnsConf.credentials);
         if (credentials.TunnelSecret) {
           // Have valid credentials in database, generate files and start
           logger.info('Found credentials in database, generating local files...');
@@ -510,7 +572,7 @@ export class CloudflaredService {
           return;
         }
       } catch (error: any) {
-        logger.warn({ error: error.message }, 'Failed to parse credentials from database');
+        logger.warn({ error: error.message }, 'Failed to decrypt credentials from database');
       }
     }
 
@@ -621,6 +683,22 @@ export class CloudflaredService {
   private sanitizeConfig<T extends Record<string, unknown>>(config: T): Omit<T, 'credentials'> {
     const { credentials: _credentials, ...safeConfig } = config;
     return safeConfig;
+  }
+
+  private decryptStoredCredentials(storedCredentials: string): TunnelCredentials {
+    const plaintext = CloudflaredCredentialCipher.decrypt(storedCredentials);
+    const credentials: unknown = JSON.parse(plaintext);
+
+    if (
+      !credentials
+      || typeof credentials !== 'object'
+      || typeof (credentials as Partial<TunnelCredentials>).TunnelSecret !== 'string'
+      || !(credentials as Partial<TunnelCredentials>).TunnelSecret
+    ) {
+      throw new Error('Stored cloudflared credentials are invalid');
+    }
+
+    return credentials as TunnelCredentials;
   }
 
   /**
@@ -838,12 +916,12 @@ ingress:
       // 2. Check if we have credentials in database
       if (dnsConf.credentials) {
         try {
-          const credentials = JSON.parse(dnsConf.credentials);
+          const credentials = this.decryptStoredCredentials(dnsConf.credentials);
           if (credentials.TunnelSecret) {
             return { valid: true, tunnelId };
           }
         } catch (error) {
-          // Invalid JSON, continue to check local file
+          // Unavailable or invalid encrypted credentials; continue to check the local file.
         }
       }
 

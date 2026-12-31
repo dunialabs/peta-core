@@ -48,7 +48,7 @@ chmod +x docker-deploy.sh
 
 The script will automatically:
 1. Check Docker environment
-2. Generate random passwords (JWT_SECRET, database password)
+2. Generate random secrets (`JWT_SECRET`, `PETA_CLOUDFLARED_CREDENTIALS_KEY`, and the database password)
 3. Create docker-compose.yml and .env files
 4. Validate separately provisioned Peta Auth runtime-secret files when Peta Auth is enabled
 5. Start all services (PostgreSQL + peta-core + optional peta-auth + Cloudflared)
@@ -196,6 +196,8 @@ services:
       DATABASE_URL: ${DATABASE_URL}
       BACKEND_PORT: ${BACKEND_PORT}
       JWT_SECRET: ${JWT_SECRET}
+      PETA_CLOUDFLARED_CREDENTIALS_KEY: ${PETA_CLOUDFLARED_CREDENTIALS_KEY}
+      PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS: ${PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS:-}
       LOG_LEVEL: ${LOG_LEVEL}
       LOG_PRETTY: ${LOG_PRETTY}
       CLOUDFLARED_CONTAINER_NAME: ${CLOUDFLARED_CONTAINER_NAME}
@@ -279,6 +281,11 @@ DATABASE_URL="postgresql://${DB_USER}:${DB_PASSWORD}@postgres:5432/${DB_NAME}?sc
 # ⚠️ Required: generate with `openssl rand -base64 32` before startup
 JWT_SECRET=
 
+# Required before storing Cloudflared credentials; keep separate from database backups.
+PETA_CLOUDFLARED_CREDENTIALS_KEY=
+# Rotation only: set to the old key for one successful startup, then remove it.
+# PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS=
+
 # -------------------- Peta Auth Configuration (Optional) --------------------
 # Enable the optional peta-auth Compose profile only after provisioning its secrets.
 PETA_AUTH_AUTOSTART=false
@@ -352,9 +359,14 @@ docker compose logs -f
 # JWT Secret (random string of at least 32 characters)
 JWT_SECRET=$(openssl rand -base64 32)
 
+# Cloudflared database credential key (exactly 32 random bytes, base64 encoded)
+PETA_CLOUDFLARED_CREDENTIALS_KEY=$(openssl rand -base64 32)
+
 # Database Password (strong password)
 DB_PASSWORD=$(openssl rand -base64 24)
 ```
+
+Peta Core encrypts `dns_conf.credentials` with AES-256-GCM before persistence. The first startup after upgrading migrates legacy plaintext rows before Cloudflared operations are available. Keep the key in a deployment secret store outside PostgreSQL backups. For rotation, provide the new active key and the old key as `PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS` for one successful startup, then remove the previous key.
 
 ### Optional Configuration
 

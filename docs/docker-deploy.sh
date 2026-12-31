@@ -196,6 +196,7 @@ main() {
     log_step "Generating random passwords"
     JWT_SECRET=$(generate_password 32)
     DB_PASSWORD=$(generate_password 24)
+    PETA_CLOUDFLARED_CREDENTIALS_KEY=$(openssl rand -base64 32 | tr -d '\n')
     log_success "Password generation completed"
     
     # Create docker-compose.yml
@@ -237,6 +238,8 @@ services:
       DATABASE_URL: \${DATABASE_URL}
       BACKEND_PORT: \${BACKEND_PORT}
       JWT_SECRET: \${JWT_SECRET}
+      PETA_CLOUDFLARED_CREDENTIALS_KEY: \${PETA_CLOUDFLARED_CREDENTIALS_KEY}
+      PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS: \${PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS:-}
       LOG_LEVEL: \${LOG_LEVEL}
       LOG_PRETTY: \${LOG_PRETTY}
       LAZY_START_ENABLED: \${LAZY_START_ENABLED}
@@ -366,6 +369,11 @@ DATABASE_URL="postgresql://\${DB_USER}:\${DB_PASSWORD}@postgres:5432/\${DB_NAME}
 
 # -------------------- JWT Secret Configuration --------------------
 JWT_SECRET=${JWT_SECRET}
+
+# -------------------- Cloudflared Credential Encryption --------------------
+PETA_CLOUDFLARED_CREDENTIALS_KEY=${PETA_CLOUDFLARED_CREDENTIALS_KEY}
+# Rotation only: set the old key for one successful startup, then clear it.
+PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS=
 
 # -------------------- Logging Configuration (Pino Logger) --------------------
 LOG_LEVEL=info

@@ -1907,7 +1907,7 @@ null
 - Automatically writes credential files to `./cloudflared/{tunnelId}.json` and `./cloudflared/credentials.json`
 - Calls `start-cloudflared-auto.cjs` script to restart cloudflared container
 - If restart fails, still returns success (data saved), but `restarted: false` and includes a generic `restartError`; detailed restart diagnostics remain in server logs
-- Returned `dnsConf` data omits stored tunnel credentials; credentials are written only to the protected local runtime files
+- Returned `dnsConf` data omits stored tunnel credentials; PostgreSQL receives only an authenticated encrypted envelope, while plaintext credentials are written to the protected local runtime files required by Cloudflared
 
 **credentials object example**:
 
