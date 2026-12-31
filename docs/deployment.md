@@ -22,6 +22,18 @@ Start the full development environment (gateway + local database):
 npm run dev
 ```
 
+On the first local start, the startup helper creates `.env` with a unique
+64-character hexadecimal `PETA_POSTGRES_PASSWORD` and a matching
+`DATABASE_URL`. The file is created with owner-only permissions. The tracked
+Compose service requires that password, rejects the former shared development
+password, and publishes PostgreSQL only on `127.0.0.1:5433` by default.
+
+For an existing `.env`, generate a replacement with `openssl rand -hex 32` and
+set the same value in `PETA_POSTGRES_PASSWORD` and the `DATABASE_URL` password
+component. Existing PostgreSQL volumes retain their initialized password;
+rotate it in PostgreSQL or back up and recreate disposable local data before
+switching the two environment values.
+
 `.env.example` defaults `PETA_AUTH_AUTOSTART=false`, so local setup does not
 start Auth until its separate runtime secrets have been provisioned.
 
@@ -294,9 +306,10 @@ When `peta-core` runs with `PETA_CORE_IN_DOCKER=true`, non-`docker` `CustomStdio
 ### PostgreSQL
 
 - Container name: `peta-core-postgres`
-- Port: `5432`
+- Host endpoint: `127.0.0.1:5433` (container port `5432`)
 - Database name: `peta_mcp_gateway`
-- User/password: `peta` / `peta123` (⚠️ change these in production)
+- User: `peta`
+- Password: generated per local `.env`; no tracked default is accepted
 
 ### Cloudflared DDNS (optional)
 

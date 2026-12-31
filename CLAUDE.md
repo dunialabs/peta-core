@@ -408,7 +408,8 @@ module.exports = {
 
 Required in `.env`:
 ```bash
-DATABASE_URL=postgresql://peta:peta123@localhost:5432/peta_mcp_gateway?schema=public
+PETA_POSTGRES_PASSWORD=<generated-with-openssl-rand-hex-32>
+DATABASE_URL=postgresql://peta:<same-generated-password>@localhost:5433/peta_mcp_gateway?schema=public
 BACKEND_PORT=3002
 ```
 
