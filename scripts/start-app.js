@@ -16,6 +16,7 @@
  */
 
 import { spawn } from 'child_process';
+import { randomBytes } from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -25,6 +26,94 @@ import ora from 'ora';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
+const PRIVATE_ENV_MODE = 0o600;
+
+function getPathStats(filePath) {
+  try {
+    return fs.lstatSync(filePath);
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      return null;
+    }
+    throw error;
+  }
+}
+
+function assertPrivateEnvFile(envPath, stats) {
+  if (stats.isSymbolicLink() || !stats.isFile()) {
+    throw new Error('.env must be a regular file, not a symbolic link');
+  }
+  if (typeof process.getuid === 'function' && stats.uid !== process.getuid()) {
+    throw new Error('.env must be owned by the current user');
+  }
+  if ((stats.mode & 0o077) !== 0) {
+    throw new Error('.env must not be accessible by group or other users');
+  }
+}
+
+function secureExistingEnvFile(envPath, initialStats) {
+  if (initialStats.isSymbolicLink() || !initialStats.isFile()) {
+    throw new Error('.env must be a regular file, not a symbolic link');
+  }
+
+  const noFollow = fs.constants.O_NOFOLLOW ?? 0;
+  const fd = fs.openSync(envPath, fs.constants.O_RDONLY | noFollow);
+  try {
+    const openedStats = fs.fstatSync(fd);
+    if (typeof process.getuid === 'function' && openedStats.uid !== process.getuid()) {
+      throw new Error('.env must be owned by the current user');
+    }
+    if ((openedStats.mode & 0o077) !== 0) {
+      fs.fchmodSync(fd, PRIVATE_ENV_MODE);
+    }
+    const securedStats = fs.fstatSync(fd);
+    assertPrivateEnvFile(envPath, securedStats);
+
+    const finalPathStats = fs.lstatSync(envPath);
+    if (finalPathStats.dev !== securedStats.dev || finalPathStats.ino !== securedStats.ino) {
+      throw new Error('.env changed while its permissions were being secured');
+    }
+    assertPrivateEnvFile(envPath, finalPathStats);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function createPrivateEnvFile(envPath, contents) {
+  const tempPath = `${envPath}.tmp-${process.pid}-${randomBytes(16).toString('hex')}`;
+  const noFollow = fs.constants.O_NOFOLLOW ?? 0;
+  let fd;
+
+  try {
+    fd = fs.openSync(
+      tempPath,
+      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL | noFollow,
+      PRIVATE_ENV_MODE,
+    );
+    fs.writeFileSync(fd, contents, 'utf8');
+    fs.fchmodSync(fd, PRIVATE_ENV_MODE);
+    fs.fsyncSync(fd);
+    assertPrivateEnvFile(tempPath, fs.fstatSync(fd));
+    fs.closeSync(fd);
+    fd = undefined;
+
+    // A hard link publishes the fully written file atomically and fails if any
+    // file or symbolic link appeared at .env after the initial check.
+    fs.linkSync(tempPath, envPath);
+    secureExistingEnvFile(envPath, fs.lstatSync(envPath));
+  } finally {
+    if (fd !== undefined) {
+      fs.closeSync(fd);
+    }
+    try {
+      fs.unlinkSync(tempPath);
+    } catch (error) {
+      if (error.code !== 'ENOENT') {
+        throw error;
+      }
+    }
+  }
+}
 
 /**
  * Ensure .env file exists, copy from .env.example if needed
@@ -33,8 +122,9 @@ function ensureEnvFile() {
   const envPath = path.join(process.cwd(), '.env');
   const envExamplePath = path.join(process.cwd(), '.env.example');
 
-  // If .env exists, do nothing
-  if (fs.existsSync(envPath)) {
+  const envStats = getPathStats(envPath);
+  if (envStats) {
+    secureExistingEnvFile(envPath, envStats);
     return;
   }
 
@@ -44,24 +134,25 @@ function ensureEnvFile() {
     console.log(chalk.gray('💡 Creating minimal .env file...'));
     // Create minimal .env with DATABASE_URL
     const minimalEnv = 'DATABASE_URL="postgresql://peta:peta123@localhost:5433/peta_mcp_gateway?schema=public"\n';
-    fs.writeFileSync(envPath, minimalEnv, 'utf8');
+    createPrivateEnvFile(envPath, minimalEnv);
     console.log(chalk.green('✅ Created minimal .env file\n'));
     return;
   }
 
   // Copy .env.example to .env
-  try {
-    fs.copyFileSync(envExamplePath, envPath);
-    console.log(chalk.blue('📝 .env file not found, created from .env.example'));
-    console.log(chalk.yellow('💡 Please review and update .env with your configuration\n'));
-  } catch (error) {
-    console.log(chalk.red(`❌ Failed to create .env file: ${error.message}`));
-    process.exit(1);
-  }
+  const exampleEnv = fs.readFileSync(envExamplePath, 'utf8');
+  createPrivateEnvFile(envPath, exampleEnv);
+  console.log(chalk.blue('📝 .env file not found, created from .env.example'));
+  console.log(chalk.yellow('💡 Please review and update .env with your configuration\n'));
 }
 
 // Ensure .env file exists before loading
-ensureEnvFile();
+try {
+  ensureEnvFile();
+} catch (error) {
+  console.log(chalk.red(`❌ Failed to create or secure .env file: ${error.message}`));
+  process.exit(1);
+}
 
 // Load environment variables from .env file
 const dotenvPath = path.join(process.cwd(), '.env');

@@ -7,6 +7,12 @@
 
 set -e
 
+# Deployment state contains generated credentials and must never inherit a
+# permissive caller umask.
+umask 077
+
+ENV_TMP=""
+
 # Color definitions
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -102,7 +108,7 @@ wait_for_health() {
     return 1
 }
 
-auth_secret_stat() {
+secure_path_stat() {
     local field=$1
     local path=$2
 
@@ -168,14 +174,28 @@ main() {
     
     # Create deployment directory
     log_step "Creating deployment directory"
-    if [ -d "$DEPLOY_DIR" ]; then
-        log_error "Deployment directory already exists: $DEPLOY_DIR"
+    if [ -e "$DEPLOY_DIR" ] || [ -L "$DEPLOY_DIR" ]; then
+        log_error "Deployment path already exists: $DEPLOY_DIR"
         echo ""
         log_info "If you need to redeploy, remove the directory using a literal-path-safe command for your shell"
         log_info "Or enter the directory using a literal-path-safe command, then run docker compose up -d"
         exit 1
     fi
     mkdir -p -- "$DEPLOY_DIR"
+    if [ -L "$DEPLOY_DIR" ] || [ ! -d "$DEPLOY_DIR" ]; then
+        log_error "Deployment path must be a newly created directory, not a symbolic link"
+        exit 1
+    fi
+    chmod 700 -- "$DEPLOY_DIR"
+    current_user=$(id -un)
+    if ! deploy_owner=$(secure_path_stat owner "$DEPLOY_DIR") || ! deploy_mode=$(secure_path_stat mode "$DEPLOY_DIR"); then
+        log_error "Unable to inspect deployment directory ownership and permissions on this operating system"
+        exit 1
+    fi
+    if [ "$deploy_owner" != "$current_user" ] || [ "$deploy_mode" != "700" ]; then
+        log_error "Deployment directory must be current-user owned with mode 0700"
+        exit 1
+    fi
     cd -- "$DEPLOY_DIR"
     log_success "Deployment directory: $(pwd)"
     
@@ -339,8 +359,18 @@ EOF
     
     # Create .env file
     log_step "Creating .env file"
-    
-    cat > .env <<EOF
+
+    if [ -e .env ] || [ -L .env ]; then
+        log_error "Refusing to replace an existing or symbolic-link .env path"
+        exit 1
+    fi
+    ENV_TMP=$(mktemp ./.env.tmp.XXXXXX)
+    if [ -L "$ENV_TMP" ] || [ ! -f "$ENV_TMP" ]; then
+        log_error "Unable to create a regular temporary .env file"
+        exit 1
+    fi
+    chmod 600 -- "$ENV_TMP"
+    cat > "$ENV_TMP" <<EOF
 # ====================================
 # Peta-Core Docker Deployment Environment Variables
 # ====================================
@@ -393,6 +423,26 @@ CLOUDFLARED_CONTAINER_NAME=peta-core-cloudflared
 # SSL_CERT_PATH=/path/to/cert.pem
 # SSL_KEY_PATH=/path/to/key.pem
 EOF
+    if ! ln "$ENV_TMP" .env; then
+        rm -f -- "$ENV_TMP"
+        ENV_TMP=""
+        log_error "Refusing to replace an existing or symbolic-link .env path"
+        exit 1
+    fi
+    rm -f -- "$ENV_TMP"
+    ENV_TMP=""
+    if [ -L .env ] || [ ! -f .env ]; then
+        log_error "Generated .env must be a regular file, not a symbolic link"
+        exit 1
+    fi
+    if ! env_owner=$(secure_path_stat owner .env) || ! env_mode=$(secure_path_stat mode .env); then
+        log_error "Unable to inspect .env ownership and permissions on this operating system"
+        exit 1
+    fi
+    if [ "$env_owner" != "$current_user" ] || [ "$env_mode" != "600" ]; then
+        log_error "Generated .env must be current-user owned with mode 0600"
+        exit 1
+    fi
     log_success ".env file created successfully"
     log_warn "Please keep the .env file secure, it contains sensitive information"
     
@@ -412,14 +462,13 @@ EOF
             log_info "Provision the protected files at $PETA_AUTH_MASTER_KEY_SOURCE and $PETA_AUTH_CLIENT_SECRETS_SOURCE, then run docker compose up -d"
             exit 1
         fi
-        current_user=$(id -un)
         for secret_file in "$PETA_AUTH_MASTER_KEY_SOURCE" "$PETA_AUTH_CLIENT_SECRETS_SOURCE"; do
             secret_parent=$(dirname "$secret_file")
             if [ -L "$secret_parent" ]; then
                 log_error "Peta Auth runtime secret parent directories must be current-user owned, non-symlinked, and not group/other-writable"
                 exit 1
             fi
-            if ! secret_owner=$(auth_secret_stat owner "$secret_file") || ! secret_mode=$(auth_secret_stat mode "$secret_file") || ! secret_parent_owner=$(auth_secret_stat owner "$secret_parent") || ! secret_parent_mode=$(auth_secret_stat mode "$secret_parent"); then
+            if ! secret_owner=$(secure_path_stat owner "$secret_file") || ! secret_mode=$(secure_path_stat mode "$secret_file") || ! secret_parent_owner=$(secure_path_stat owner "$secret_parent") || ! secret_parent_mode=$(secure_path_stat mode "$secret_parent"); then
                 log_error "Unable to inspect Peta Auth runtime secret ownership and permissions on this operating system"
                 exit 1
             fi
@@ -548,7 +597,16 @@ EOF
 }
 
 # Error handling
-trap 'log_error "An error occurred during deployment, please check the logs"; exit 1' ERR
+handle_deployment_error() {
+    trap - ERR
+    if [ -n "${ENV_TMP:-}" ] && [ -f "$ENV_TMP" ]; then
+        rm -f -- "$ENV_TMP"
+    fi
+    log_error "An error occurred during deployment, please check the logs"
+    exit 1
+}
+
+trap handle_deployment_error ERR
 
 # Run main function
 main "$@"
