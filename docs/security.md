@@ -192,6 +192,7 @@ Final Permission = Server-Level Enabled
 - Each layer can only restrict, not expand permissions
 - If any layer disables a capability, it is unavailable to the client
 - User preferences are merged with admin permissions (intersection, not union)
+- Tool danger levels are monotonic: the strictest server, admin, or user level wins, so a user cannot lower an administrator-required approval
 - Real-time updates: Changes at any layer immediately affect active sessions
 
 ### Human-in-the-Loop Controls

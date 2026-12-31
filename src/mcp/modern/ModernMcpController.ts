@@ -22,6 +22,7 @@ import { createLogger } from '../../logger/index.js';
 import { ServerManager } from '../core/ServerManager.js';
 import type { ServerContext } from '../core/ServerContext.js';
 import { policyEngine } from '../services/PolicyEngine.js';
+import { resolveEffectiveDangerLevel } from '../services/DangerLevelPolicy.js';
 import { approvalService, ApprovalRateLimitError } from '../services/ApprovalService.js';
 import { socketNotifier } from '../../socket/SocketNotifier.js';
 import { ResultCacheService } from '../core/cache/ResultCacheService.js';
@@ -346,7 +347,10 @@ export class ModernMcpController {
           continue;
         }
         const userDangerLevel = this.getUserToolDangerLevel(context.authContext, serverContext.serverID, tool.name);
-        const dangerLevel = userDangerLevel ?? serverContext.getDangerLevel(tool.name);
+        const dangerLevel = resolveEffectiveDangerLevel(
+          serverContext.getDangerLevel(tool.name),
+          userDangerLevel,
+        );
         const originalResourceUri = supportsMcpApps ? this.getToolUiResourceUri(tool) : undefined;
         const proxiedResourceUri = originalResourceUri
           ? this.generateGatewayName(serverContext.id, originalResourceUri)
@@ -435,7 +439,10 @@ export class ModernMcpController {
     if (tool) {
       this.validateToolHeaderAnnotations(context.req, tool, args);
     }
-    const dangerLevel = this.getUserToolDangerLevel(context.authContext, route.serverID, route.originalName) ?? serverContext.getDangerLevel(route.originalName) ?? DangerLevel.Silent;
+    const dangerLevel = resolveEffectiveDangerLevel(
+      serverContext.getDangerLevel(route.originalName),
+      this.getUserToolDangerLevel(context.authContext, route.serverID, route.originalName),
+    );
     const policyResult = await policyEngine.evaluate({ userId: context.authContext.userId, serverId: route.serverID, toolName: route.originalName, args, dangerLevel });
 
     if (policyResult.decision === PolicyDecision.Deny) {

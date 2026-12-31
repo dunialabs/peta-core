@@ -17,6 +17,7 @@ import {
 } from '../types/mcp.js';
 import { DangerLevel, ServerStatus } from '../../types/enums.js';
 import { ServerContext } from '../core/ServerContext.js';
+import { resolveEffectiveDangerLevel } from './DangerLevelPolicy.js';
 
 export class CapabilitiesService {
   private static instance: CapabilitiesService;
@@ -91,7 +92,10 @@ export class CapabilitiesService {
         for (const [toolName, toolConfig] of Object.entries(serverConfig.tools ?? {})) {
           if (capabilities[serverId].tools && capabilities[serverId].tools[toolName]) {
             capabilities[serverId].tools[toolName].enabled = toolConfig.enabled;
-            capabilities[serverId].tools[toolName].dangerLevel = toolConfig.dangerLevel ?? DangerLevel.Silent;
+            capabilities[serverId].tools[toolName].dangerLevel = resolveEffectiveDangerLevel(
+              capabilities[serverId].tools[toolName].dangerLevel,
+              toolConfig.dangerLevel,
+            );
           }
         }
         for (const [resourceName, resourceConfig] of Object.entries(serverConfig.resources ?? {})) {
@@ -199,7 +203,10 @@ export class CapabilitiesService {
         for (const [toolName, toolPerms] of Object.entries(userPerms.tools)) {
           if (typeof toolPerms.enabled === 'boolean' && mcpCapabilities.tools[toolName]) {
             mcpCapabilities.tools[toolName].enabled = toolPerms.enabled;
-            mcpCapabilities.tools[toolName].dangerLevel = toolPerms.dangerLevel ?? DangerLevel.Silent;
+            mcpCapabilities.tools[toolName].dangerLevel = resolveEffectiveDangerLevel(
+              mcpCapabilities.tools[toolName].dangerLevel,
+              toolPerms.dangerLevel,
+            );
           }
         }
       }

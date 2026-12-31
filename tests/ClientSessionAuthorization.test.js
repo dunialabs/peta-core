@@ -100,4 +100,19 @@ describe('ClientSession authorization', () => {
     expect(session.listResources().resources).toHaveLength(0);
     expect(session.listPrompts().prompts).toHaveLength(0);
   });
+
+  test('honors explicit user tool disablement', () => {
+    const session = createSession();
+    session.userPreferences = {
+      'server-1': {
+        enabled: true,
+        tools: { tool: { enabled: false } },
+        resources: {},
+        prompts: {},
+      },
+    };
+
+    expect(session.canUseTool('server-1', 'tool')).toBe(false);
+    expect(session.listTools().tools).toHaveLength(0);
+  });
 });
