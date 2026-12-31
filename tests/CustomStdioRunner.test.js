@@ -43,15 +43,29 @@ describe('CustomStdioRunner helpers', () => {
       '-w',
       '/workspace/project',
       '-e',
-      'LOG_LEVEL=debug',
+      'LOG_LEVEL',
       CUSTOM_STDIO_RUNNER_IMAGE,
       'uvx',
       'mcp-server-time',
       '--local-timezone=Asia/Shanghai',
     ]);
     expect(plan.launchConfig.cwd).toBeUndefined();
-    expect(plan.launchConfig.env).toBeUndefined();
+    expect(plan.launchConfig.env).toEqual({ LOG_LEVEL: 'debug' });
     expect(plan.launchConfig.stderr).toBe('pipe');
+  });
+
+  test('keeps custom stdio environment values out of docker arguments', () => {
+    const secretValue = 'sentinel-user-credential';
+    const plan = buildCustomStdioRunnerLaunchPlan({
+      command: 'uvx',
+      env: {
+        API_TOKEN: secretValue,
+      },
+    });
+
+    expect(plan.launchConfig.args).toContain('API_TOKEN');
+    expect(plan.launchConfig.args.join('\0')).not.toContain(secretValue);
+    expect(plan.launchConfig.env).toEqual({ API_TOKEN: secretValue });
   });
 
   test('classifies docker startup and command failures', () => {

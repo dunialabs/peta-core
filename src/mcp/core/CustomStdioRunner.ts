@@ -111,8 +111,9 @@ export function buildCustomStdioRunnerLaunchPlan(
     dockerArgs.push('-w', originalLaunchConfig.cwd);
   }
 
-  for (const [key, value] of toStringEnvEntries(originalLaunchConfig.env)) {
-    dockerArgs.push('-e', `${key}=${value}`);
+  const environmentEntries = toStringEnvEntries(originalLaunchConfig.env);
+  for (const [key] of environmentEntries) {
+    dockerArgs.push('-e', key);
   }
 
   dockerArgs.push(runnerImage, originalCommand, ...originalArgs);
@@ -125,7 +126,11 @@ export function buildCustomStdioRunnerLaunchPlan(
   };
 
   delete launchConfig.cwd;
-  delete launchConfig.env;
+  if (environmentEntries.length > 0) {
+    launchConfig.env = Object.fromEntries(environmentEntries);
+  } else {
+    delete launchConfig.env;
+  }
 
   return {
     launchConfig,

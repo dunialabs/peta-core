@@ -422,6 +422,8 @@ When `peta-core` runs in Docker (`PETA_CORE_IN_DOCKER=true`):
 docker run -i --rm --init ... petaio/mcp-runner:latest <original-command> <original-args...>
 ```
 
+Configured CustomStdio environment values are supplied through the Docker client process environment and inherited into the runner with `-e NAME`. The values are not included in the `docker run` command arguments.
+
 Important boundary for v1:
 
 - `peta-core` does not auto-detect or auto-mount arbitrary host project directories.
