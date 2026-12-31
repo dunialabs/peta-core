@@ -648,10 +648,38 @@ export class ProxySession {
       throw new McpError(ErrorCode.InvalidParams, errorMsg);
     }
 
-    const earlyServerContext = ServerManager.instance.getServerContext(
+    let earlyServerContext = ServerManager.instance.getServerContext(
       result.serverID,
       this.clientSession.userId,
     );
+    if (earlyServerContext?.serverEntity.allowUserInput) {
+      // A sleeping temporary context may hold an older catalog from this user's previous live
+      // connection. Wake it and authorize against the refreshed catalog before cache lookup.
+      await ServerManager.instance.ensureServerAvailable(
+        result.serverID,
+        this.clientSession.userId,
+      );
+      earlyServerContext = ServerManager.instance.getServerContext(
+        result.serverID,
+        this.clientSession.userId,
+      );
+
+      if (!earlyServerContext || !this.clientSession.canUseTool(result.serverID, result.originalName)) {
+        const errorMsg = `Tool ${request.params.name} not found after server refresh`;
+        await this.sessionLogger.logClientRequest({
+          action: MCPEventLogType.RequestTool,
+          serverId: result.serverID,
+          upstreamRequestId: String(originalRequestId),
+          uniformRequestId,
+          requestParams: request.params,
+          error: `Error: ErrorRouting: ${errorMsg}`,
+          duration: Date.now() - startTime,
+          statusCode: 404,
+        });
+        throw new McpError(ErrorCode.MethodNotFound, errorMsg);
+      }
+    }
+
     if (earlyServerContext) {
       const cacheService = ResultCacheService.instance;
       if (cacheService.enabled) {

@@ -100,4 +100,24 @@ describe('ClientSession authorization', () => {
     expect(session.listResources().resources).toHaveLength(0);
     expect(session.listPrompts().prompts).toHaveLength(0);
   });
+
+  test('denies temporary capabilities absent from the user-scoped live catalog', () => {
+    const session = createSession();
+    const context = createContext();
+    context.userId = 'user-1';
+    context.serverEntity.allowUserInput = true;
+    context.resourceTemplates = {
+      resourceTemplates: [{ name: 'template', uriTemplate: 'resource://one/{id}' }],
+    };
+    serverManager.getServerContext.mockReturnValue(context);
+    serverManager.getAvailableServers.mockReturnValue([context]);
+
+    expect(session.canUseTool('server-1', 'tool')).toBe(true);
+    expect(session.canUseTool('server-1', 'unlisted-tool')).toBe(false);
+    expect(session.canAccessResource('server-1', 'resource://one')).toBe(true);
+    expect(session.canAccessResource('server-1', 'resource://missing')).toBe(false);
+    expect(session.canAccessResource('server-1', 'resource://one/{id}')).toBe(true);
+    expect(session.canUsePrompt('server-1', 'prompt')).toBe(true);
+    expect(session.canUsePrompt('server-1', 'unlisted-prompt')).toBe(false);
+  });
 });

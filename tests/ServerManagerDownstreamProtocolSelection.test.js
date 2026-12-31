@@ -9,6 +9,8 @@ const findByServerId = jest.fn();
 const updateServer = jest.fn(async (serverId, data) => ({ serverId, ...data }));
 const updateCapabilities = jest.fn(async () => {});
 const findAllServers = jest.fn().mockResolvedValue([]);
+const findUserById = jest.fn();
+const updateUserPreferences = jest.fn(async () => {});
 const transportFactoryCreate = jest.fn();
 const modernConnect = jest.fn();
 const loggerError = jest.fn();
@@ -53,8 +55,9 @@ jest.unstable_mockModule('../dist/repositories/ServerRepository.js', () => ({
 
 jest.unstable_mockModule('../dist/repositories/UserRepository.js', () => ({
   UserRepository: {
-    findById: jest.fn(),
+    findById: findUserById,
     updateLaunchConfigs: jest.fn(),
+    updateUserPreferences,
   },
 }));
 
@@ -178,6 +181,8 @@ describe('ServerManager downstream protocol selection', () => {
     findAllServers.mockReset().mockResolvedValue([]);
     updateServer.mockClear();
     updateCapabilities.mockClear();
+    findUserById.mockReset();
+    updateUserPreferences.mockClear();
     loggerError.mockClear();
     transportFactoryCreate.mockReset();
     modernConnect.mockReset();
@@ -215,6 +220,40 @@ describe('ServerManager downstream protocol selection', () => {
     expect(updateCapabilities).toHaveBeenCalledWith(
       server.serverId,
       JSON.stringify({ tools: {}, resources: {}, prompts: {} }),
+    );
+  });
+
+  test('stores temporary discovery only in the matching user preferences', async () => {
+    const server = makeServer({
+      serverId: 'temporary-capabilities',
+      allowUserInput: true,
+    });
+    const context = manager.initializeTemporaryServerContext(
+      server,
+      'user-1',
+      'user-token',
+    );
+    context.connection = {
+      getServerCapabilities: () => ({ tools: {} }),
+      setNotificationHandler: jest.fn(),
+      listTools: jest.fn(async () => ({
+        tools: [{ name: 'user-tool', inputSchema: {} }],
+      })),
+    };
+    findUserById.mockResolvedValue({ userPreferences: '{}' });
+
+    await updateServerCapabilities.call(manager, context);
+
+    expect(updateCapabilities).not.toHaveBeenCalled();
+    expect(updateUserPreferences).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({
+        [server.serverId]: expect.objectContaining({
+          tools: expect.objectContaining({
+            'user-tool': expect.objectContaining({ enabled: true }),
+          }),
+        }),
+      }),
     );
   });
 

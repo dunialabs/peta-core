@@ -364,6 +364,8 @@ export class ClientSession {
     
     if (serverContext.serverEntity.allowUserInput) {
       if (serverContext.userId !== this.userId) return false;
+      const tools = serverContext.tools?.tools ?? serverContext.cachedTools?.tools;
+      if (!tools?.some((tool: Tool) => tool.name === toolName)) return false;
     } else {
       const serverPerms = this.permissions[serverContext.serverID];
       if (serverPerms?.tools?.[toolName]?.enabled === false) return false;
@@ -388,6 +390,20 @@ export class ClientSession {
     
     if (serverContext.serverEntity.allowUserInput) {
       if (serverContext.userId !== this.userId) return false;
+      const resources = serverContext.resources?.resources ?? serverContext.cachedResources?.resources;
+      const resourceTemplates =
+        serverContext.resourceTemplates?.resourceTemplates ??
+        serverContext.cachedResourceTemplates?.resourceTemplates;
+      const resourceExists = resources?.some(
+        (resource: Resource) =>
+          resource.name === resourceName || resource.uri === resourceName,
+      );
+      const templateExists = resourceTemplates?.some(
+        (resourceTemplate: ResourceTemplate) =>
+          resourceTemplate.name === resourceName ||
+          resourceTemplate.uriTemplate === resourceName,
+      );
+      if (!resourceExists && !templateExists) return false;
     } else {
       const serverPerms = this.permissions[serverContext.serverID];
       if (serverPerms?.resources?.[resourceName]?.enabled === false) return false;
@@ -412,6 +428,8 @@ export class ClientSession {
 
     if (serverContext.serverEntity.allowUserInput) {
       if (serverContext.userId !== this.userId) return false;
+      const prompts = serverContext.prompts?.prompts ?? serverContext.cachedPrompts?.prompts;
+      if (!prompts?.some((prompt: Prompt) => prompt.name === promptName)) return false;
     } else {
       const serverPerms = this.permissions[serverContext.serverID];
       if (serverPerms?.prompts?.[promptName]?.enabled === false) return false;

@@ -1537,15 +1537,17 @@ export class ServerManager {
                 await serverContext.updateTools(tools);
                 this.globalRouter.handleToolsListChanged(serverContext.serverEntity.serverId);
 
-                try {
-                  const { discoveryIndexBuilder } =
-                    await import('../services/DiscoveryIndexBuilder.js');
-                  await discoveryIndexBuilder.invalidateServer(serverContext.serverEntity.serverId);
-                } catch (err) {
-                  this.logger.warn(
-                    { error: err, serverId: serverContext.serverEntity.serverId },
-                    'Failed to invalidate discovery catalog',
-                  );
+                if (serverContext.userId == null) {
+                  try {
+                    const { discoveryIndexBuilder } =
+                      await import('../services/DiscoveryIndexBuilder.js');
+                    await discoveryIndexBuilder.invalidateServer(serverContext.serverEntity.serverId);
+                  } catch (err) {
+                    this.logger.warn(
+                      { error: err, serverId: serverContext.serverEntity.serverId },
+                      'Failed to invalidate discovery catalog',
+                    );
+                  }
                 }
 
                 // Log ServerCapabilityUpdate (1313)
@@ -1725,16 +1727,16 @@ export class ServerManager {
                 await UserRepository.updateUserPreferences(serverContext.userId, userPreferences);
               }
             }
+          } else {
+            await ServerRepository.updateCapabilities(
+              serverContext.serverID,
+              JSON.stringify({
+                tools: newCapabilities.tools,
+                resources: newCapabilities.resources,
+                prompts: newCapabilities.prompts,
+              }),
+            );
           }
-
-          await ServerRepository.updateCapabilities(
-            serverContext.serverID,
-            JSON.stringify({
-              tools: newCapabilities.tools,
-              resources: newCapabilities.resources,
-              prompts: newCapabilities.prompts,
-            }),
-          );
         }
       }
     } catch (error) {
@@ -2732,10 +2734,17 @@ export class ServerManager {
 
     const serverContext = this.initializeTemporaryServerContext(serverEntity, userId, token);
 
-    if (sleep && this.isLazyStartApplicable(serverEntity)) {
+    const hasUserScopedCatalog =
+      serverContext.tools !== undefined ||
+      serverContext.resources !== undefined ||
+      serverContext.resourceTemplates !== undefined ||
+      serverContext.prompts !== undefined;
+
+    if (sleep && this.isLazyStartApplicable(serverEntity) && hasUserScopedCatalog) {
       serverContext.status = ServerStatus.Sleeping;
     } else {
-      // Establish connection
+      // A new temporary context cannot use the template row's shared cache. Connect once to
+      // discover this user's catalog; later idle sleeps retain that catalog in this context.
       await this.createServerConnection(serverContext, token);
     }
 
