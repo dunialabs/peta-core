@@ -8,6 +8,7 @@ jest.unstable_mockModule('../dist/logger/index.js', () => ({
 }));
 
 const { ModernHttpDownstreamClient } = await import('../dist/mcp/core/ModernHttpDownstreamClient.js');
+const { readJsonRpcResponse } = await import('../dist/mcp/core/ModernHttpDownstreamCodec.js');
 
 const toolHeaderServer = (tools, requests) => http.createServer((req, res) => {
   let raw = '';
@@ -208,6 +209,43 @@ describe('ModernHttpDownstreamClient', () => {
       openResponse?.destroy();
       await new Promise((resolve) => server.close(resolve));
     }
+  });
+
+  test('accepts a JSON response within the total response limit', async () => {
+    const payload = 'x'.repeat((1024 * 1024) - 1024);
+    const response = new Response(JSON.stringify({ jsonrpc: '2.0', id: 1, result: { payload } }), {
+      headers: { 'Content-Type': 'application/json' },
+    });
+
+    await expect(readJsonRpcResponse(response, 1)).resolves.toEqual({ result: { payload } });
+  });
+
+  test('rejects and cancels a JSON response above the total response limit', async () => {
+    const cancel = jest.fn();
+    const response = new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { payload: 'x'.repeat(1024 * 1024) },
+        })));
+      },
+      cancel,
+    }), { headers: { 'Content-Type': 'application/json' } });
+
+    await expect(readJsonRpcResponse(response, 1)).rejects.toThrow('Modern downstream response exceeded the total size limit');
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+  test('applies the total response limit across complete SSE events', async () => {
+    const events = Array.from({ length: 18 }, (_, index) => `data: ${JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'notifications/progress',
+      params: { progress: index, detail: 'x'.repeat(60 * 1024) },
+    })}\n\n`).join('');
+    const response = new Response(events, { headers: { 'Content-Type': 'text/event-stream' } });
+
+    await expect(readJsonRpcResponse(response, 1)).rejects.toThrow('Modern downstream response exceeded the total size limit');
   });
 
   test('ignores an unrelated SSE error before the matching response', async () => {
