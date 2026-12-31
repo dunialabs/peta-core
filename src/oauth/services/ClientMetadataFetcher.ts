@@ -10,7 +10,7 @@
  */
 
 import { createLogger } from '../../logger/index.js';
-import { OAuthClientMetadata } from '../types/oauth.types.js';
+import { OAUTH_CLIENT_REGISTRATION_LIMITS, OAuthClientMetadata } from '../types/oauth.types.js';
 import type { IncomingHttpHeaders } from 'node:http';
 import {
   ClientMetadataNetwork,
@@ -52,6 +52,13 @@ export class ClientMetadataFetcher {
    * 3. Must be a valid parseable URL
    */
   validateClientMetadataUrl(url: string): { valid: boolean; error?: string } {
+    if (url.length > OAUTH_CLIENT_REGISTRATION_LIMITS.CLIENT_ID_LENGTH) {
+      return {
+        valid: false,
+        error: `Client metadata URL must be at most ${OAUTH_CLIENT_REGISTRATION_LIMITS.CLIENT_ID_LENGTH} characters`,
+      };
+    }
+
     try {
       const parsedUrl = new URL(url);
 

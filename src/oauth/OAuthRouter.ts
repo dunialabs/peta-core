@@ -3,17 +3,22 @@
  * Responsible for registering all OAuth-related routes
  */
 
-import { Express } from 'express';
+import { Express, NextFunction, Request, Response } from 'express';
 import { AdminAuthMiddleware } from '../middleware/AdminAuthMiddleware.js';
+import { RateLimitService } from '../security/RateLimitService.js';
+import { resolveClientIp } from '../security/ClientIpResolver.js';
 import { OAuthController } from './controllers/OAuthController.js';
 import { OAuthMetadataController } from './controllers/OAuthMetadataController.js';
 import { OAuthClientController } from './controllers/OAuthClientController.js';
 import { createLogger } from '../logger/index.js';
 
+const REGISTRATIONS_PER_SOURCE_PER_MINUTE = 10;
+
 export class OAuthRouter {
   private oauthController: OAuthController;
   private oauthMetadataController: OAuthMetadataController;
   private oauthClientController: OAuthClientController;
+  private registrationRateLimitService: RateLimitService;
   
   // Logger for OAuthRouter
   private logger = createLogger('OAuthRouter');
@@ -23,7 +28,35 @@ export class OAuthRouter {
     this.oauthController = new OAuthController();
     this.oauthMetadataController = new OAuthMetadataController();
     this.oauthClientController = new OAuthClientController();
+    this.registrationRateLimitService = new RateLimitService();
   }
+
+  private checkRegistrationRateLimit = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const sourceIp = resolveClientIp(req.socket.remoteAddress ?? 'unknown', req.headers);
+      const result = await this.registrationRateLimitService.checkRateLimit(
+        `oauth-registration:${sourceIp}`,
+        REGISTRATIONS_PER_SOURCE_PER_MINUTE,
+      );
+
+      res.setHeader('X-RateLimit-Limit', REGISTRATIONS_PER_SOURCE_PER_MINUTE.toString());
+      res.setHeader('X-RateLimit-Remaining', result.remaining.toString());
+      res.setHeader('X-RateLimit-Reset', new Date(result.resetTime).toISOString());
+
+      if (!result.allowed) {
+        res.setHeader('Retry-After', result.retryAfter?.toString() ?? '60');
+        res.status(429).json({
+          error: 'temporarily_unavailable',
+          error_description: 'OAuth client registration rate limit exceeded',
+        });
+        return;
+      }
+
+      next();
+    } catch (error) {
+      next(error);
+    }
+  };
 
   /**
    * Register all OAuth routes
@@ -40,7 +73,7 @@ export class OAuthRouter {
     app.options('/.well-known/oauth-protected-resource/mcp', this.oauthMetadataController.handleOptions);
 
     // 2. OAuth core endpoints - No authentication required
-    app.post('/register', this.oauthController.register);
+    app.post('/register', this.checkRegistrationRateLimit, this.oauthController.register);
     app.get('/register/:clientId', this.oauthController.getClientInfo);
     app.get('/authorize', this.oauthController.showAuthorizePage);
     app.post('/authorize', this.oauthController.authorize);

@@ -5,7 +5,13 @@
 
 import { prisma } from '../../config/prisma.js';
 import { OAuthService } from './OAuthService.js';
-import { MCP_OAUTH_SCOPES, OAuthClientMetadata, OAuthClientInformation } from '../types/oauth.types.js';
+import {
+  MCP_OAUTH_SCOPES,
+  OAUTH_CLIENT_REGISTRATION_ERRORS,
+  OAUTH_CLIENT_REGISTRATION_LIMITS,
+  OAuthClientMetadata,
+  OAuthClientInformation,
+} from '../types/oauth.types.js';
 import { createLogger } from '../../logger/index.js';
 import { ClientMetadataFetcher } from './ClientMetadataFetcher.js';
 
@@ -64,10 +70,17 @@ type OAuthClientDelegate = {
     };
   }): Promise<OAuthClientRecord | null>;
   findMany(args: { where: { userId?: string }; orderBy: { createdAt: 'desc' } }): Promise<OAuthClientRecord[]>;
+  count(args?: { where?: { createdAt?: { gte: Date } } }): Promise<number>;
   create(args: { data: OAuthClientCreateData }): Promise<OAuthClientRecord>;
   update(args: { where: { clientId: string }; data: OAuthClientUpdateData }): Promise<OAuthClientRecord>;
   delete(args: { where: { clientId: string } }): Promise<OAuthClientRecord>;
 };
+
+const DEFAULT_MAX_REGISTERED_CLIENTS = 1_000;
+const HARD_MAX_REGISTERED_CLIENTS = 10_000;
+const DEFAULT_MAX_REGISTRATIONS_PER_MINUTE = 60;
+const HARD_MAX_REGISTRATIONS_PER_MINUTE = 1_000;
+const REGISTRATION_WINDOW_MS = 60 * 1_000;
 
 export class OAuthClientService {
   private oauthService: OAuthService;
@@ -171,21 +184,19 @@ export class OAuthClientService {
       const responseTypes = fetchedMetadata.response_types || ['code'];
 
       // URL-based client doesn't need client_secret (identity verified through URL)
-      const client = await this.clients.create({
-        data: {
-          clientId: providedClientId, // URL as client_id
-          issuer,
-          clientSecret: null, // URL-based clients don't use secret
-          applicationType,
-          name: fetchedMetadata.client_name || `URL Client ${providedClientId}`,
-          redirectUris: fetchedMetadata.redirect_uris,
-          grantTypes,
-          responseTypes,
-          scopes,
-          tokenEndpointAuthMethod: authMethod,
-          userId: userId ?? undefined,
-          trusted: false,
-        },
+      const client = await this.createClientWithinRegistrationLimits({
+        clientId: providedClientId, // URL as client_id
+        issuer,
+        clientSecret: null, // URL-based clients don't use secret
+        applicationType,
+        name: fetchedMetadata.client_name || `URL Client ${providedClientId}`,
+        redirectUris: fetchedMetadata.redirect_uris,
+        grantTypes,
+        responseTypes,
+        scopes,
+        tokenEndpointAuthMethod: authMethod,
+        userId: userId ?? undefined,
+        trusted: false,
       });
 
       this.logger.info({
@@ -232,21 +243,19 @@ export class OAuthClientService {
       : this.oauthService.generateClientSecret();
 
     // Create client record
-    const client = await this.clients.create({
-      data: {
-        clientId,
-        issuer,
-        clientSecret,
-        applicationType,
-        name: metadata.client_name || `Client ${clientId}`,
-        redirectUris: metadata.redirect_uris,
-        grantTypes,
-        responseTypes,
-        scopes,
-        tokenEndpointAuthMethod: authMethod,
-        userId: userId ?? undefined,
-        trusted: false,
-      },
+    const client = await this.createClientWithinRegistrationLimits({
+      clientId,
+      issuer,
+      clientSecret,
+      applicationType,
+      name: metadata.client_name || `Client ${clientId}`,
+      redirectUris: metadata.redirect_uris,
+      grantTypes,
+      responseTypes,
+      scopes,
+      tokenEndpointAuthMethod: authMethod,
+      userId: userId ?? undefined,
+      trusted: false,
     });
 
     return {
@@ -301,6 +310,45 @@ export class OAuthClientService {
 
   private isLegacyUrlBasedDefaultScopes(scopes: string[]): boolean {
     return Array.isArray(scopes) && scopes.length === 1 && scopes[0] === 'mcp:tools';
+  }
+
+  private async createClientWithinRegistrationLimits(data: OAuthClientCreateData): Promise<OAuthClientRecord> {
+    return prisma.$transaction(async (transaction) => {
+      // Serialize every registration transaction, including across application instances.
+      await transaction.$executeRaw`LOCK TABLE "oauth_clients" IN SHARE ROW EXCLUSIVE MODE`;
+      const clients = transaction.oAuthClient as unknown as OAuthClientDelegate;
+
+      const registeredClientCount = await clients.count();
+      if (registeredClientCount >= this.configuredRegistrationLimit(
+        'OAUTH_MAX_REGISTERED_CLIENTS',
+        DEFAULT_MAX_REGISTERED_CLIENTS,
+        HARD_MAX_REGISTERED_CLIENTS,
+      )) {
+        throw new Error(`${OAUTH_CLIENT_REGISTRATION_ERRORS.CAPACITY}: OAuth client registration capacity reached`);
+      }
+
+      const registrationWindowStart = new Date(Date.now() - REGISTRATION_WINDOW_MS);
+      const recentRegistrationCount = await clients.count({
+        where: { createdAt: { gte: registrationWindowStart } },
+      });
+      if (recentRegistrationCount >= this.configuredRegistrationLimit(
+        'OAUTH_MAX_CLIENT_REGISTRATIONS_PER_MINUTE',
+        DEFAULT_MAX_REGISTRATIONS_PER_MINUTE,
+        HARD_MAX_REGISTRATIONS_PER_MINUTE,
+      )) {
+        throw new Error(`${OAUTH_CLIENT_REGISTRATION_ERRORS.RATE_LIMIT}: OAuth client registration rate limit exceeded`);
+      }
+
+      return clients.create({ data });
+    });
+  }
+
+  private configuredRegistrationLimit(environmentVariable: string, fallback: number, maximum: number): number {
+    const configured = Number.parseInt(process.env[environmentVariable] ?? '', 10);
+    if (!Number.isSafeInteger(configured) || configured < 1) {
+      return fallback;
+    }
+    return Math.min(configured, maximum);
   }
 
   /**
@@ -516,13 +564,21 @@ export class OAuthClientService {
 
   private validateClientMetadata(metadata: OAuthClientMetadata, partial = false): void {
     this.validateApplicationType(metadata.application_type);
+    this.validateOptionalString(metadata.client_name, 'client_name', OAUTH_CLIENT_REGISTRATION_LIMITS.CLIENT_NAME_LENGTH);
+    this.validateOptionalString(metadata.scope, 'scope', OAUTH_CLIENT_REGISTRATION_LIMITS.SCOPE_LENGTH);
     if (!partial || metadata.redirect_uris !== undefined) {
       if (!Array.isArray(metadata.redirect_uris) || metadata.redirect_uris.length === 0) {
         throw new Error('invalid_client_metadata: redirect_uris must be a non-empty array');
       }
+      if (metadata.redirect_uris.length > OAUTH_CLIENT_REGISTRATION_LIMITS.REDIRECT_URIS) {
+        throw new Error(`invalid_client_metadata: redirect_uris must contain at most ${OAUTH_CLIENT_REGISTRATION_LIMITS.REDIRECT_URIS} entries`);
+      }
       for (const redirectUri of metadata.redirect_uris) {
         if (typeof redirectUri !== 'string' || redirectUri.length === 0) {
           throw new Error('invalid_client_metadata: redirect_uris must contain only non-empty strings');
+        }
+        if (redirectUri.length > OAUTH_CLIENT_REGISTRATION_LIMITS.URI_LENGTH) {
+          throw new Error(`invalid_client_metadata: redirect_uris entries must be at most ${OAUTH_CLIENT_REGISTRATION_LIMITS.URI_LENGTH} characters`);
         }
         try {
           const parsed = new URL(redirectUri);
@@ -534,13 +590,21 @@ export class OAuthClientService {
         }
       }
     }
-    const grantTypes = this.validateStringArray(metadata.grant_types, 'grant_types');
+    const grantTypes = this.validateStringArray(
+      metadata.grant_types,
+      'grant_types',
+      OAUTH_CLIENT_REGISTRATION_LIMITS.GRANT_TYPES,
+    );
     const supportedGrantTypes = ['authorization_code', 'refresh_token'];
     const invalidGrants = grantTypes.filter((grant) => !supportedGrantTypes.includes(grant));
     if (invalidGrants.length > 0) {
       throw new Error(`invalid_client_metadata: Unsupported grant_types: ${invalidGrants.join(', ')}`);
     }
-    const responseTypes = this.validateStringArray(metadata.response_types, 'response_types');
+    const responseTypes = this.validateStringArray(
+      metadata.response_types,
+      'response_types',
+      OAUTH_CLIENT_REGISTRATION_LIMITS.RESPONSE_TYPES,
+    );
     const invalidResponseTypes = responseTypes.filter((responseType) => responseType !== 'code');
     if (invalidResponseTypes.length > 0) {
       throw new Error(`invalid_client_metadata: Unsupported response_types: ${invalidResponseTypes.join(', ')}`);
@@ -549,9 +613,27 @@ export class OAuthClientService {
     if (authMethod !== undefined && !['client_secret_basic', 'client_secret_post', 'none'].includes(authMethod)) {
       throw new Error(`invalid_client_metadata: Unsupported token_endpoint_auth_method: ${authMethod}`);
     }
+    this.validateStringArray(
+      metadata.contacts,
+      'contacts',
+      OAUTH_CLIENT_REGISTRATION_LIMITS.CONTACTS,
+      OAUTH_CLIENT_REGISTRATION_LIMITS.CONTACT_LENGTH,
+    );
   }
 
-  private validateStringArray(value: unknown, field: string): string[] {
+  private validateOptionalString(value: unknown, field: string, maximumLength: number): void {
+    if (value === undefined) {
+      return;
+    }
+    if (typeof value !== 'string') {
+      throw new Error(`invalid_client_metadata: ${field} must be a string`);
+    }
+    if (value.length > maximumLength) {
+      throw new Error(`invalid_client_metadata: ${field} must be at most ${maximumLength} characters`);
+    }
+  }
+
+  private validateStringArray(value: unknown, field: string, maximumItems: number, maximumItemLength?: number): string[] {
     if (value === undefined) {
       return [];
     }
@@ -560,6 +642,12 @@ export class OAuthClientService {
     }
     if (value.some((item) => typeof item !== 'string' || item.length === 0)) {
       throw new Error(`invalid_client_metadata: ${field} must contain only non-empty strings`);
+    }
+    if (value.length > maximumItems) {
+      throw new Error(`invalid_client_metadata: ${field} must contain at most ${maximumItems} entries`);
+    }
+    if (maximumItemLength !== undefined && value.some((item) => item.length > maximumItemLength)) {
+      throw new Error(`invalid_client_metadata: ${field} entries must be at most ${maximumItemLength} characters`);
     }
     return value;
   }

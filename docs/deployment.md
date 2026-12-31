@@ -234,6 +234,8 @@ OAuth 2.0 and multi-tenant settings are also configured via environment variable
 | Name                                  | Required | Default | Description |
 | ------------------------------------- | -------- | ------- | ----------- |
 | `OAUTH_CLIENT_METADATA_ALLOW_FAKE_IP` |          | `true`  | Allow hostname-based URL client metadata documents to resolve to VPN/TUN fake-IP addresses in `198.18.0.0/15`. Direct IP metadata URLs and real private/localhost/link-local targets are still rejected. Set to `false` for deployments that require strictly public DNS results. |
+| `OAUTH_MAX_REGISTERED_CLIENTS` |          | `1000`  | Maximum total OAuth client rows. Values above the hard maximum of 10,000 are clamped. New registrations return HTTP 429 when capacity is reached. |
+| `OAUTH_MAX_CLIENT_REGISTRATIONS_PER_MINUTE` |          | `60`  | Maximum new OAuth client rows per rolling minute across all application instances. Values above the hard maximum of 1,000 are clamped. |
 
 #### Peta Auth (optional)
 

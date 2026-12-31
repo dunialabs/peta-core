@@ -7,7 +7,7 @@ import { Request, Response } from 'express';
 import { prisma } from '../../config/prisma.js';
 import { OAuthService } from '../services/OAuthService.js';
 import { OAuthClientService } from '../services/OAuthClientService.js';
-import { OAUTH_CONFIG } from '../types/oauth.types.js';
+import { OAUTH_CLIENT_REGISTRATION_ERRORS, OAUTH_CONFIG } from '../types/oauth.types.js';
 import { TokenValidator } from '../../security/TokenValidator.js';
 import { OAuthTokenValidator } from '../../security/OAuthTokenValidator.js';
 import fs from 'fs';
@@ -152,6 +152,23 @@ export class OAuthController {
         res.status(400).json({
           error: separator === -1 ? error.message : error.message.slice(0, separator),
           error_description: separator === -1 ? error.message : error.message.slice(separator + 2)
+        });
+        return;
+      }
+
+      if (error instanceof Error && error.message.startsWith(OAUTH_CLIENT_REGISTRATION_ERRORS.RATE_LIMIT)) {
+        res.setHeader('Retry-After', '60');
+        res.status(429).json({
+          error: 'temporarily_unavailable',
+          error_description: 'OAuth client registration rate limit exceeded'
+        });
+        return;
+      }
+
+      if (error instanceof Error && error.message.startsWith(OAUTH_CLIENT_REGISTRATION_ERRORS.CAPACITY)) {
+        res.status(429).json({
+          error: 'temporarily_unavailable',
+          error_description: 'OAuth client registration capacity reached'
         });
         return;
       }

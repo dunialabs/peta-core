@@ -17,6 +17,24 @@ export const OAUTH_CONFIG = {
 
 export const MCP_OAUTH_SCOPES = ['mcp:tools', 'mcp:resources', 'mcp:prompts'] as const;
 
+export const OAUTH_CLIENT_REGISTRATION_LIMITS = {
+  REQUEST_BODY_BYTES: 32 * 1024,
+  CLIENT_ID_LENGTH: 255,
+  CLIENT_NAME_LENGTH: 255,
+  URI_LENGTH: 2048,
+  SCOPE_LENGTH: 512,
+  REDIRECT_URIS: 10,
+  GRANT_TYPES: 2,
+  RESPONSE_TYPES: 1,
+  CONTACTS: 10,
+  CONTACT_LENGTH: 320,
+} as const;
+
+export const OAUTH_CLIENT_REGISTRATION_ERRORS = {
+  CAPACITY: 'oauth_registration_capacity_exceeded',
+  RATE_LIMIT: 'oauth_registration_rate_limited',
+} as const;
+
 /**
  * OAuth client metadata (RFC 7591 + SEP-991)
  */
