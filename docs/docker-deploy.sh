@@ -6,6 +6,7 @@
 # Including PostgreSQL, peta-core, optional peta-auth, and Cloudflared services
 
 set -e
+umask 077
 
 # Color definitions
 RED='\033[0;31m'
@@ -298,6 +299,7 @@ EOF
     image: cloudflare/cloudflared:latest
     container_name: \${CLOUDFLARED_CONTAINER_NAME}
     restart: "no"
+    user: root  # Required to read root-owned 0600 tunnel credentials
     command: tunnel --no-autoupdate run
     environment:
       - TUNNEL_TOKEN=\${CLOUDFLARE_TUNNEL_TOKEN:-}
@@ -398,7 +400,7 @@ EOF
     
     # Create cloudflared directory
     log_step "Creating Cloudflared configuration directory"
-    mkdir -p cloudflared
+    mkdir -p -m 0700 -- cloudflared
     log_success "Cloudflared configuration directory created"
 
     if [ "$PETA_AUTH_AUTOSTART" != "false" ]; then

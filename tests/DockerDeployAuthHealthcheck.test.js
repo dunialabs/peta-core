@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -47,8 +48,11 @@ test('clean installer default excludes Peta Auth and its secrets', () => {
 
     expect(compose).not.toContain('peta-auth:');
     expect(compose).not.toContain('peta_auth_');
+    expect(compose.slice(compose.indexOf('  cloudflared:'), compose.indexOf('\nvolumes:'))).toContain('    user: root');
     expect(environment).toContain('PETA_AUTH_AUTOSTART=false');
     expect(environment).toContain('PETA_AUTH_VERSION=1.3.0');
+    expect(statSync(deployment).mode & 0o777).toBe(0o700);
+    expect(statSync(join(deployment, 'cloudflared')).mode & 0o777).toBe(0o700);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
