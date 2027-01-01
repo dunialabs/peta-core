@@ -257,6 +257,31 @@ describe('ServerManager downstream protocol selection', () => {
     );
   });
 
+  test('discards stale temporary discovery on failed wake and preserves preferences across reconnect', async () => {
+    const server = makeServer({ allowUserInput: true });
+    const context = manager.initializeTemporaryServerContext(server, 'user-1', 'user-token');
+    context.tools = { tools: [{ name: 'old' }] };
+    context.resources = { resources: [{ name: 'old' }] };
+    context.resourceTemplates = { resourceTemplates: [{ name: 'old' }] };
+    context.prompts = { prompts: [{ name: 'old' }] };
+    const saved = { [server.serverId]: { enabled: true, tools: { old: { enabled: false } } } };
+    findUserById.mockResolvedValue({ userPreferences: JSON.stringify(saved) });
+    context.connection = {
+      getServerCapabilities: () => ({ tools: {} }),
+      listTools: jest.fn().mockRejectedValueOnce(new Error('discovery failed'))
+        .mockResolvedValueOnce({ tools: [{ name: 'old', inputSchema: {} }] }),
+    };
+    await updateServerCapabilities.call(manager, context);
+    expect(context.tools).toBeUndefined();
+    expect(context.resources).toBeUndefined();
+    expect(context.resourceTemplates).toBeUndefined();
+    expect(context.prompts).toBeUndefined();
+    await updateServerCapabilities.call(manager, context);
+    expect(context.tools.tools[0].name).toBe('old');
+    expect(updateUserPreferences).not.toHaveBeenCalled();
+    expect(updateCapabilities).not.toHaveBeenCalled();
+  });
+
   test.each(['/sse', '/events'])('uses modern HTTP downstream client for an explicit modern endpoint at %s', async (path) => {
     const server = makeServer();
     manager.decryptLaunchConfig = jest.fn(async () => JSON.stringify({

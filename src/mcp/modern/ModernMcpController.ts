@@ -21,6 +21,7 @@ import { LogService } from '../../log/LogService.js';
 import { createLogger } from '../../logger/index.js';
 import { ServerManager } from '../core/ServerManager.js';
 import type { ServerContext } from '../core/ServerContext.js';
+import { findResourceName } from '../core/resourceCatalog.js';
 import { policyEngine } from '../services/PolicyEngine.js';
 import { approvalService, ApprovalRateLimitError } from '../services/ApprovalService.js';
 import { socketNotifier } from '../../socket/SocketNotifier.js';
@@ -918,22 +919,21 @@ export class ModernMcpController {
     const parsed = this.parseGatewayName(uri, authContext.userId);
     if (parsed) {
       const serverContext = ServerManager.instance.getServerContext(parsed.serverID, authContext.userId);
-      const resourceName = serverContext ? this.findResourceName(serverContext, parsed.originalName) : undefined;
+      const resourceName = serverContext ? findResourceName(serverContext, parsed.originalName) : undefined;
       return serverContext && resourceName && this.canAccessResource(authContext, serverContext, resourceName)
         ? { serverID: parsed.serverID, originalName: parsed.originalName, resourceName }
         : null;
     }
     let match: GatewayRoute | null = null;
     for (const serverContext of this.getAvailableServers(authContext)) {
-      const resources = serverContext.resources?.resources ?? serverContext.cachedResources?.resources ?? [];
-      const resource = resources.find((candidate) => candidate.uri === uri);
-      if (!resource || !this.canAccessResource(authContext, serverContext, resource.name)) {
+      const resourceName = findResourceName(serverContext, uri);
+      if (!resourceName || !this.canAccessResource(authContext, serverContext, resourceName)) {
         continue;
       }
       if (match) {
         return null;
       }
-      match = { serverID: serverContext.serverID, originalName: resource.uri, resourceName: resource.name };
+      match = { serverID: serverContext.serverID, originalName: uri, resourceName };
     }
     return match;
   }
@@ -952,12 +952,11 @@ export class ModernMcpController {
       if (serverIds.size > 0 && !serverIds.has(serverContext.serverID)) {
         continue;
       }
-      const resources = serverContext.resources?.resources ?? serverContext.cachedResources?.resources ?? [];
-      const resource = resources.find((candidate) => candidate.uri === uri);
-      if (!resource || !this.canAccessResource(authContext, serverContext, resource.name)) {
+      const resourceName = findResourceName(serverContext, uri);
+      if (!resourceName || !this.canAccessResource(authContext, serverContext, resourceName)) {
         continue;
       }
-      matchingRoutes.push({ serverID: serverContext.serverID, originalName: resource.uri, resourceName: resource.name });
+      matchingRoutes.push({ serverID: serverContext.serverID, originalName: uri, resourceName });
     }
 
     return matchingRoutes.length === 1 ? matchingRoutes[0] : null;
@@ -1292,7 +1291,7 @@ export class ModernMcpController {
       return false;
     }
     if (event.resourceUri) {
-      const resourceName = this.findResourceName(serverContext, event.resourceUri);
+      const resourceName = findResourceName(serverContext, event.resourceUri);
       if (!resourceName) {
         return false;
       }
@@ -1551,7 +1550,7 @@ export class ModernMcpController {
       return null;
     }
     const originalName = name.slice(0, index);
-    return { serverID: serverContext.serverID, originalName, resourceName: this.findResourceName(serverContext, originalName) };
+    return { serverID: serverContext.serverID, originalName };
   }
 
   private findTool(serverContext: ServerContext, toolName: string): Tool | undefined {
@@ -1747,16 +1746,6 @@ export class ModernMcpController {
       throw new ModernMcpError(400, ModernErrorCodes.HeaderMismatch, `Invalid base64 ${headerName} header value`);
     }
     return Buffer.from(match[1], 'base64').toString('utf8');
-  }
-
-  private findResourceName(serverContext: ServerContext, uri: string): string | undefined {
-    const resources = serverContext.resources?.resources ?? serverContext.cachedResources?.resources ?? [];
-    const resourceName = resources.find((resource) => resource.uri === uri)?.name;
-    if (resourceName) {
-      return resourceName;
-    }
-    const templates = serverContext.resourceTemplates?.resourceTemplates ?? serverContext.cachedResourceTemplates?.resourceTemplates ?? [];
-    return templates.find((template) => template.uriTemplate === uri)?.name;
   }
 
   private generateGatewayName(contextId: string, name: string): string {

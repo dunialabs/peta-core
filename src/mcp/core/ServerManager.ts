@@ -1371,14 +1371,13 @@ export class ServerManager {
 
       await client.ping({ timeout: 5000 });
 
-      serverContext.status = ServerStatus.Online;
-
       // 7. Save connection to context
       serverContext.connection = downstreamClient;
       serverContext.transport = transport;
 
       // 8. Get server capabilities
       await this.updateServerCapabilities(serverContext);
+      serverContext.status = ServerStatus.Online;
       serverContext.clearError();
       serverContext.clearTimeout();
       startupPhaseActive = false;
@@ -1515,6 +1514,13 @@ export class ServerManager {
 
     const client = serverContext.connection;
     let supportsResourceSubscriptions = false;
+
+    if (serverContext.serverEntity.allowUserInput) {
+      serverContext.tools = undefined;
+      serverContext.resources = undefined;
+      serverContext.resourceTemplates = undefined;
+      serverContext.prompts = undefined;
+    }
 
     try {
       const capabilities = client.getServerCapabilities();
@@ -1723,8 +1729,10 @@ export class ServerManager {
               const user = await UserRepository.findById(serverContext.userId);
               if (user) {
                 const userPreferences = JSON.parse(user.userPreferences || '{}');
-                userPreferences[serverContext.serverID] = newCapabilities;
-                await UserRepository.updateUserPreferences(serverContext.userId, userPreferences);
+                if (userPreferences[serverContext.serverID] == null) {
+                  userPreferences[serverContext.serverID] = newCapabilities;
+                  await UserRepository.updateUserPreferences(serverContext.userId, userPreferences);
+                }
               }
             }
           } else {

@@ -268,6 +268,19 @@ describe('ProxySession downstream request metadata', () => {
     expect(connection.callTool).not.toHaveBeenCalled();
   });
 
+  test.each([
+    ['handleResourceRead', 'canAccessResource', { uri: 'gateway://resource' }],
+    ['handlePromptGet', 'canUsePrompt', { name: 'gateway://prompt' }],
+    ['handleComplete', 'canUsePrompt', { ref: { type: 'ref/prompt', name: 'gateway://prompt' } }],
+  ])('rechecks temporary %s permissions after wake', async (handler, check, params) => {
+    const allowed = jest.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
+    const proxySession = createProxySession(createClientSession({ [check]: allowed }));
+    getServerContext.mockReturnValue({ serverEntity: { allowUserInput: true } });
+    await expect(proxySession[handler]({ params }, createExtra())).rejects.toThrow('Permission denied');
+    expect(ensureServerAvailable).toHaveBeenCalledWith('server-1', 'user-1');
+    expect(allowed).toHaveBeenCalledTimes(2);
+  });
+
   test('resource reads rewrite progressToken to proxyRequestId while preserving other _meta fields', async () => {
     const connection = {
       readResource: jest.fn(async () => ({
