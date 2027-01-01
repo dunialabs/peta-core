@@ -185,7 +185,8 @@ export class CloudflaredDockerService {
     const containerName = CLOUDFLARED_CONFIG.CONTAINER_NAME;
     try {
       if (CLOUDFLARED_CONFIG.IN_DOCKER) {
-        await this.checkSiblingContainer();
+        const running = await this.checkSiblingContainer();
+        if (action === 'start' && running) return;
         await execFileAsync('docker', [action, containerName], { timeout: 30000 });
       } else {
         const args = ['compose', 'up', '-d', '--no-deps'];
@@ -195,23 +196,24 @@ export class CloudflaredDockerService {
       logger.info({ action, containerName }, 'Cloudflared container started');
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      logger.error({ error: message, action, containerName }, 'Failed to start cloudflared container');
+      logger.error({ error, action, containerName }, 'Failed to start cloudflared container');
       throw new Error(`Failed to ${action} cloudflared container: ${message}`);
     }
   }
 
-  private async checkSiblingContainer(): Promise<void> {
+  private async checkSiblingContainer(): Promise<boolean> {
     const { stdout } = await execFileAsync('docker', [
       'inspect', '--type', 'container', '--format',
-      '[{{json .Config.User}},{{json .Mounts}}]', CLOUDFLARED_CONFIG.CONTAINER_NAME,
+      '[{{json .State.Running}},{{json .Config.User}},{{json .Mounts}}]', CLOUDFLARED_CONFIG.CONTAINER_NAME,
     ], { timeout: 10000 });
-    const [user, mounts]: [string, { Destination: string; RW: boolean }[]] = JSON.parse(stdout);
+    const [running, user, mounts]: [boolean, string, { Destination: string; RW: boolean }[]] = JSON.parse(stdout);
     const readOnly = mounts.some(mount =>
       mount.Destination === CLOUDFLARED_CONFIG.CONTAINER_CONFIG_DIR && mount.RW === false
     );
     if (!/^(root|0)(:.*)?$/.test(user) || !readOnly) {
       throw new Error('Update the Cloudflared user and read-only mount, then run docker compose create --force-recreate cloudflared on the host');
     }
+    return running;
   }
 
   /**

@@ -48,7 +48,7 @@ export class ServerContext {
   // Last activity time (for idle detection in lazy start)
   lastActive: number;
 
-  // Cached capabilities (preloaded from database)
+  // Cached capabilities for shared managed servers (preloaded from database)
   cachedTools?: ListToolsResult;
   cachedResources?: ListResourcesResult;
   cachedResourceTemplates?: ListResourceTemplatesResult;
@@ -85,8 +85,11 @@ export class ServerContext {
       }
     }
 
-    // Preload cached capabilities from database
-    this.loadCachedCapabilities(serverEntity);
+    // Persistent capability caches belong to shared managed servers. A template server's
+    // downstream is configured per user, so loading its row here would cross user boundaries.
+    if (!serverEntity.allowUserInput) {
+      this.loadCachedCapabilities(serverEntity);
+    }
   }
 
   /**
@@ -646,6 +649,12 @@ export class ServerContext {
     resourceTemplates?: any;
     prompts?: any;
   }): Promise<void> {
+    // Temporary servers keep discovery in their user-scoped ServerContext only. The Server row
+    // is keyed solely by serverId and must never receive a per-user downstream catalog.
+    if (this.serverEntity.allowUserInput || this.userId !== undefined) {
+      return;
+    }
+
     try {
       const { ServerRepository } = await import('../../repositories/ServerRepository.js');
       await ServerRepository.updateCapabilitiesCache(this.serverID, data);
