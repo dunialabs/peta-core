@@ -33,6 +33,8 @@ jest.unstable_mockModule('../dist/log/LogService.js', () => ({
 const { ModernMcpController } = await import('../dist/mcp/modern/ModernMcpController.js');
 const { modernSubscriptionBus } = await import('../dist/mcp/modern/ModernSubscriptionBus.js');
 const { ResultCacheService } = await import('../dist/mcp/core/cache/ResultCacheService.js');
+const { DangerLevel, PolicyDecision } = await import('../dist/types/enums.js');
+const { policyEngine } = await import('../dist/mcp/services/PolicyEngine.js');
 
 const grantedPermissions = (serverId = 'server-1') => ({
   [serverId]: { enabled: true, tools: {}, resources: {}, prompts: {} },
@@ -69,6 +71,40 @@ describe('ModernAppsRewrite', () => {
     serverManagerInstance.unsubscribeResource.mockImplementation(async (serverId, resourceUri, sessionId, userId) => {
       serverManagerInstance.unsubscribed.push({ serverId, resourceUri, sessionId, userId });
     });
+  });
+
+  test('leaves unconfigured downstream annotations intact', () => {
+    const tool = serverManagerInstance.availableServers[0].tools.tools[0];
+    const controller = new ModernMcpController();
+    const context = { authContext: { userId: 'user-1', permissions: grantedPermissions(), userPreferences: {} } };
+    expect(controller.listTools(context).tools[0]).not.toHaveProperty('annotations');
+    tool.annotations = { destructiveHint: true, title: 'Erase' };
+    expect(controller.listTools(context).tools[0].annotations).toEqual(tool.annotations);
+  });
+
+  test.each(['server', 'administrator', 'user'])('%s approval reaches tool policy and bypasses cache', async (source) => {
+    const server = serverManagerInstance.availableServers[0];
+    server.getDangerLevel.mockReturnValue(source === 'server' ? DangerLevel.Approval : DangerLevel.Silent);
+    server.connection.callTool = jest.fn(async () => ({ content: [] }));
+    server.clearTimeout = jest.fn();
+    const permissions = grantedPermissions();
+    const userPreferences = grantedPermissions();
+    permissions['server-1'].tools.openApp = { enabled: true, dangerLevel: source === 'administrator' ? DangerLevel.Approval : DangerLevel.Silent };
+    userPreferences['server-1'].tools.openApp = { enabled: true, dangerLevel: source === 'user' ? DangerLevel.Approval : DangerLevel.Silent };
+    const context = { authContext: { userId: 'user-1', token: 'test-token-test-token', permissions, userPreferences }, req: { headers: {} } };
+    const controller = new ModernMcpController();
+    const policy = jest.spyOn(policyEngine, 'evaluate').mockResolvedValue({ decision: PolicyDecision.Allow });
+    const cache = jest.spyOn(ResultCacheService.instance, 'resolveToolPolicy');
+    try {
+      const tool = controller.listTools(context).tools[0];
+      expect(tool.annotations.readOnlyHint).toBe(false);
+      await controller.callTool(context, { method: 'tools/call', params: { name: tool.name } }, Date.now());
+      expect(policy).toHaveBeenCalledWith(expect.objectContaining({ dangerLevel: DangerLevel.Approval }));
+      expect(cache).not.toHaveBeenCalled();
+    } finally {
+      policy.mockRestore();
+      cache.mockRestore();
+    }
   });
 
   test('rewrites MCP app resource URIs in tool metadata', () => {

@@ -201,13 +201,12 @@ export class CapabilitiesService {
       // Apply user permission overrides
       if (userPerms.tools) {
         for (const [toolName, toolPerms] of Object.entries(userPerms.tools)) {
-          if (typeof toolPerms.enabled === 'boolean' && mcpCapabilities.tools[toolName]) {
-            mcpCapabilities.tools[toolName].enabled = toolPerms.enabled;
-            mcpCapabilities.tools[toolName].dangerLevel = resolveEffectiveDangerLevel(
-              mcpCapabilities.tools[toolName].dangerLevel,
-              toolPerms.dangerLevel,
-            );
+          const tool = mcpCapabilities.tools[toolName];
+          if (!tool) continue;
+          if (typeof toolPerms.enabled === 'boolean') {
+            tool.enabled = toolPerms.enabled;
           }
+          tool.dangerLevel = resolveEffectiveDangerLevel(tool.dangerLevel, toolPerms.dangerLevel);
         }
       }
 

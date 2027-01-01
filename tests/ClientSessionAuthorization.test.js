@@ -30,6 +30,7 @@ jest.unstable_mockModule('../dist/repositories/ServerRepository.js', () => ({
 }));
 
 const { ClientSession } = await import('../dist/mcp/core/ClientSession.js');
+const { DangerLevel } = await import('../dist/types/enums.js');
 
 function createContext(capabilitiesConfig = { tools: {}, resources: {}, prompts: {} }) {
   return {
@@ -73,6 +74,20 @@ describe('ClientSession authorization', () => {
     const context = createContext();
     serverManager.getServerContext.mockReturnValue(context);
     serverManager.getAvailableServers.mockReset().mockReturnValue([context]);
+  });
+
+  test('preserves unconfigured destructive tools and applies administrator approval to session calls and listings', () => {
+    const session = createSession();
+    const server = serverManager.getAvailableServers()[0];
+    server.tools.tools[0].annotations = { destructiveHint: true };
+    expect(session.listTools().tools[0]).toMatchObject({ readonly: false, destructiveHint: true });
+
+    server.getDangerLevel.mockReturnValue(DangerLevel.Silent);
+    session.permissions['server-1'].tools.tool = { enabled: true, dangerLevel: DangerLevel.Approval };
+    expect(session.getDangerLevel('server-1', 'tool')).toBe(DangerLevel.Approval);
+    session.userPreferences = { 'server-1': { tools: { tool: { dangerLevel: DangerLevel.Silent } } } };
+    expect(session.getDangerLevel('server-1', 'tool')).toBe(DangerLevel.Approval);
+    expect(session.listTools().tools[0]).toMatchObject({ readonly: false, destructiveHint: true });
   });
 
   test('inherits server capability defaults when no item override exists', () => {

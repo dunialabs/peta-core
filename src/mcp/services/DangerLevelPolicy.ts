@@ -1,4 +1,19 @@
+import type { AuthContext } from '../../types/auth.types.js';
 import { DangerLevel } from '../../types/enums.js';
+
+export function configuredToolDangerLevel(
+  auth: AuthContext,
+  serverID: string,
+  toolName: string,
+  serverLevel?: DangerLevel,
+): DangerLevel | undefined {
+  const adminLevel = auth.permissions[serverID]?.tools?.[toolName]?.dangerLevel;
+  const preference = auth.userPreferences[serverID]?.tools?.[toolName]?.dangerLevel;
+  if (serverLevel === undefined && adminLevel === undefined && preference === undefined) {
+    return undefined;
+  }
+  return resolveEffectiveDangerLevel(serverLevel, adminLevel, preference);
+}
 
 export function isDangerLevel(value: unknown): value is DangerLevel {
   return value === DangerLevel.Silent

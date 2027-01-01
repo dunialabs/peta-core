@@ -184,7 +184,7 @@ export class ServerContext {
       this.tools.tools.forEach((tool: Tool) => {
         const toolValue = capabilities.tools[tool.name];
         let dangerLevel: DangerLevel;
-        if (toolValue?.dangerLevel) {
+        if (toolValue?.dangerLevel !== undefined) {
           dangerLevel = toolValue.dangerLevel;
         } else {
           const destructiveHint = tool.annotations?.destructiveHint === true;
@@ -194,7 +194,7 @@ export class ServerContext {
         tools[tool.name] = { enabled: toolValue?.enabled ?? true, description: tool.description, dangerLevel: dangerLevel };
       });
     } else {
-      Object.assign(tools, capabilities.tools);
+      Object.assign(tools, structuredClone(capabilities.tools));
     }
 
     // Handle resources
@@ -206,7 +206,7 @@ export class ServerContext {
         resources[resourceTemplate.name] = { enabled: capabilities.resources[resourceTemplate.name]?.enabled ?? true, description: resourceTemplate.description };
       });
     } else {
-      Object.assign(resources, capabilities.resources);
+      Object.assign(resources, structuredClone(capabilities.resources));
     }
 
     // Handle prompts
@@ -215,7 +215,7 @@ export class ServerContext {
         prompts[prompt.name] = { enabled: capabilities.prompts[prompt.name]?.enabled ?? true, description: prompt.description };
       });
     } else {
-      Object.assign(prompts, capabilities.prompts);
+      Object.assign(prompts, structuredClone(capabilities.prompts));
     }
 
     return {
