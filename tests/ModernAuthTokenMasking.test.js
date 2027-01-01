@@ -150,6 +150,31 @@ describe('Modern auth token masking', () => {
     expect(enqueueLog.mock.calls[0][0].tokenMask).not.toBe(rawToken);
   });
 
+  test('truncates oversized modern response results before audit enqueue', async () => {
+    const controller = new ModernMcpController();
+    const context = {
+      req: { clientIp: '127.0.0.1', ip: '127.0.0.1', headers: { 'user-agent': 'test-agent' } },
+      authContext: authenticatedContext(),
+      protocolVersion: '2025-11-25',
+      clientInfo: { name: 'test-client', version: '1.0.0' },
+      clientCapabilities: {},
+      requestId: 1,
+      uniformRequestId: 'modern-test',
+      isPublicEndpoint: false,
+    };
+
+    await controller.logRequest(context, 'request_tool', 'server-1', {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {},
+    }, { content: [{ type: 'text', text: 'x'.repeat(65 * 1024) }] }, undefined, Date.now(), 200);
+
+    const loggedResponse = enqueueLog.mock.calls[0][0].responseResult;
+    expect(loggedResponse).toContain('[TRUNCATED - original size:');
+    expect(loggedResponse.length).toBeLessThan(66 * 1024);
+  });
+
   test('fully redacts short tokens instead of reproducing them in the mask', async () => {
     const shortToken = 'short-token';
     validateOAuthToken.mockResolvedValue({

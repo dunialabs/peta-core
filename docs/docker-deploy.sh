@@ -7,6 +7,12 @@
 
 set -e
 
+# Deployment state contains generated credentials and must never inherit a
+# permissive caller umask.
+umask 077
+
+ENV_TMP=""
+
 # Color definitions
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -102,7 +108,7 @@ wait_for_health() {
     return 1
 }
 
-auth_secret_stat() {
+secure_path_stat() {
     local field=$1
     local path=$2
 
@@ -168,14 +174,26 @@ main() {
     
     # Create deployment directory
     log_step "Creating deployment directory"
-    if [ -d "$DEPLOY_DIR" ]; then
-        log_error "Deployment directory already exists: $DEPLOY_DIR"
+    if [ -e "$DEPLOY_DIR" ] || [ -L "$DEPLOY_DIR" ]; then
+        log_error "Deployment path already exists: $DEPLOY_DIR"
         echo ""
-        log_info "If you need to redeploy, remove the directory using a literal-path-safe command for your shell"
-        log_info "Or enter the directory using a literal-path-safe command, then run docker compose up -d"
+        log_info "Keep the existing .env and its Cloudflared encryption key. To redeploy, run docker compose up -d in that directory."
         exit 1
     fi
-    mkdir -p -- "$DEPLOY_DIR"
+    mkdir -p -m 700 -- "$DEPLOY_DIR"
+    if [ -L "$DEPLOY_DIR" ] || [ ! -d "$DEPLOY_DIR" ]; then
+        log_error "Deployment path must be a newly created directory, not a symbolic link"
+        exit 1
+    fi
+    current_user=$(id -un)
+    if ! deploy_owner=$(secure_path_stat owner "$DEPLOY_DIR") || ! deploy_mode=$(secure_path_stat mode "$DEPLOY_DIR"); then
+        log_error "Unable to inspect deployment directory ownership and permissions on this operating system"
+        exit 1
+    fi
+    if [ "$deploy_owner" != "$current_user" ] || [ "$deploy_mode" != "700" ]; then
+        log_error "Deployment directory must be current-user owned with mode 0700"
+        exit 1
+    fi
     cd -- "$DEPLOY_DIR"
     log_success "Deployment directory: $(pwd)"
     
@@ -196,7 +214,13 @@ main() {
     log_step "Generating random passwords"
     JWT_SECRET=$(generate_password 32)
     DB_PASSWORD=$(generate_password 24)
-    PETA_CLOUDFLARED_CREDENTIALS_KEY=$(openssl rand -base64 32 | tr -d '\n')
+    local generated_tunnel_key=""
+    if [ -z "${PETA_CLOUDFLARED_CREDENTIALS_KEY:-}" ]; then
+        unset PETA_CLOUDFLARED_CREDENTIALS_KEY
+        generated_tunnel_key=$(openssl rand -base64 32)
+    else
+        log_info "Keep providing PETA_CLOUDFLARED_CREDENTIALS_KEY through the environment on each deployment."
+    fi
     log_success "Password generation completed"
     
     # Create docker-compose.yml
@@ -301,13 +325,14 @@ EOF
     image: cloudflare/cloudflared:latest
     container_name: \${CLOUDFLARED_CONTAINER_NAME}
     restart: "no"
+    user: root  # Required to read root-owned 0600 tunnel credentials
     command: tunnel --no-autoupdate run
     environment:
       - TUNNEL_TOKEN=\${CLOUDFLARE_TUNNEL_TOKEN:-}
     networks:
       - peta-network
     volumes:
-      - ./cloudflared:/etc/cloudflared
+      - ./cloudflared:/etc/cloudflared:ro
 
 volumes:
   ${VOLUME_NAME}:
@@ -342,8 +367,18 @@ EOF
     
     # Create .env file
     log_step "Creating .env file"
-    
-    cat > .env <<EOF
+
+    if [ -e .env ] || [ -L .env ]; then
+        log_error "Refusing to replace an existing or symbolic-link .env path"
+        exit 1
+    fi
+    ENV_TMP=$(mktemp ./.env.tmp.XXXXXX)
+    if [ -L "$ENV_TMP" ] || [ ! -f "$ENV_TMP" ]; then
+        log_error "Unable to create a regular temporary .env file"
+        exit 1
+    fi
+    chmod 600 "$ENV_TMP"
+    cat > "$ENV_TMP" <<EOF
 # ====================================
 # Peta-Core Docker Deployment Environment Variables
 # ====================================
@@ -371,7 +406,7 @@ DATABASE_URL="postgresql://\${DB_USER}:\${DB_PASSWORD}@postgres:5432/\${DB_NAME}
 JWT_SECRET=${JWT_SECRET}
 
 # -------------------- Cloudflared Credential Encryption --------------------
-PETA_CLOUDFLARED_CREDENTIALS_KEY=${PETA_CLOUDFLARED_CREDENTIALS_KEY}
+PETA_CLOUDFLARED_CREDENTIALS_KEY=${generated_tunnel_key}
 # Rotation only: set the old key for one successful startup, then clear it.
 PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS=
 
@@ -401,12 +436,32 @@ CLOUDFLARED_CONTAINER_NAME=peta-core-cloudflared
 # SSL_CERT_PATH=/path/to/cert.pem
 # SSL_KEY_PATH=/path/to/key.pem
 EOF
+    if ! ln "$ENV_TMP" .env; then
+        rm -f -- "$ENV_TMP"
+        ENV_TMP=""
+        log_error "Refusing to replace an existing or symbolic-link .env path"
+        exit 1
+    fi
+    rm -f -- "$ENV_TMP"
+    ENV_TMP=""
+    if [ -L .env ] || [ ! -f .env ]; then
+        log_error "Generated .env must be a regular file, not a symbolic link"
+        exit 1
+    fi
+    if ! env_owner=$(secure_path_stat owner .env) || ! env_mode=$(secure_path_stat mode .env); then
+        log_error "Unable to inspect .env ownership and permissions on this operating system"
+        exit 1
+    fi
+    if [ "$env_owner" != "$current_user" ] || [ "$env_mode" != "600" ]; then
+        log_error "Generated .env must be current-user owned with mode 0600"
+        exit 1
+    fi
     log_success ".env file created successfully"
     log_warn "Please keep the .env file secure, it contains sensitive information"
     
     # Create cloudflared directory
     log_step "Creating Cloudflared configuration directory"
-    mkdir -p cloudflared
+    mkdir -p -m 0700 -- cloudflared
     log_success "Cloudflared configuration directory created"
 
     if [ "$PETA_AUTH_AUTOSTART" != "false" ]; then
@@ -420,14 +475,13 @@ EOF
             log_info "Provision the protected files at $PETA_AUTH_MASTER_KEY_SOURCE and $PETA_AUTH_CLIENT_SECRETS_SOURCE, then run docker compose up -d"
             exit 1
         fi
-        current_user=$(id -un)
         for secret_file in "$PETA_AUTH_MASTER_KEY_SOURCE" "$PETA_AUTH_CLIENT_SECRETS_SOURCE"; do
             secret_parent=$(dirname "$secret_file")
             if [ -L "$secret_parent" ]; then
                 log_error "Peta Auth runtime secret parent directories must be current-user owned, non-symlinked, and not group/other-writable"
                 exit 1
             fi
-            if ! secret_owner=$(auth_secret_stat owner "$secret_file") || ! secret_mode=$(auth_secret_stat mode "$secret_file") || ! secret_parent_owner=$(auth_secret_stat owner "$secret_parent") || ! secret_parent_mode=$(auth_secret_stat mode "$secret_parent"); then
+            if ! secret_owner=$(secure_path_stat owner "$secret_file") || ! secret_mode=$(secure_path_stat mode "$secret_file") || ! secret_parent_owner=$(secure_path_stat owner "$secret_parent") || ! secret_parent_mode=$(secure_path_stat mode "$secret_parent"); then
                 log_error "Unable to inspect Peta Auth runtime secret ownership and permissions on this operating system"
                 exit 1
             fi
@@ -464,6 +518,7 @@ EOF
         echo -e "     ${YELLOW}DB_USER=<existing database username>${NC}"
         echo -e "     ${YELLOW}DB_PASSWORD=<existing database password>${NC}"
         echo -e "     ${YELLOW}DB_NAME=<existing database name>${NC}"
+        log_info "For encrypted tunnel records, restore the matching PETA_CLOUDFLARED_CREDENTIALS_KEY from your secret store before starting Core."
         echo ""
         echo -e "  3. After modification, start services:"
         echo -e "     ${BLUE}cd $(pwd) && docker compose up -d${NC}"
@@ -556,7 +611,16 @@ EOF
 }
 
 # Error handling
-trap 'log_error "An error occurred during deployment, please check the logs"; exit 1' ERR
+handle_deployment_error() {
+    trap - ERR
+    if [ -n "${ENV_TMP:-}" ] && [ -f "$ENV_TMP" ]; then
+        rm -f -- "$ENV_TMP"
+    fi
+    log_error "An error occurred during deployment, please check the logs"
+    exit 1
+}
+
+trap handle_deployment_error ERR
 
 # Run main function
 main "$@"

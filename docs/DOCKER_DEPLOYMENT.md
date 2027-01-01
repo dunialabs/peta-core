@@ -48,8 +48,8 @@ chmod +x docker-deploy.sh
 
 The script will automatically:
 1. Check Docker environment
-2. Generate random secrets (`JWT_SECRET`, `PETA_CLOUDFLARED_CREDENTIALS_KEY`, and the database password)
-3. Create docker-compose.yml and .env files
+2. Generate `JWT_SECRET`, a database password, and a random `PETA_CLOUDFLARED_CREDENTIALS_KEY` unless one is supplied in the environment. If supplied, keep passing it to Compose on every deployment. The installer leaves its `.env` entry empty.
+3. Create a private deployment directory and atomically publish `.env` with mode `0600`
 4. Validate separately provisioned Peta Auth runtime-secret files when Peta Auth is enabled
 5. Start all services (PostgreSQL + peta-core + optional peta-auth + Cloudflared)
 6. Wait for health checks to pass
@@ -128,8 +128,10 @@ chmod +x docker-deploy.sh
 #### 1. Create Deployment Directory
 
 ```bash
-mkdir peta-core-deployment
+umask 077
+mkdir -m 0700 peta-core-deployment
 cd peta-core-deployment
+mkdir -m 0700 cloudflared
 ```
 
 #### 2. Create docker-compose.yml File
@@ -228,13 +230,14 @@ services:
     image: cloudflare/cloudflared:latest
     container_name: ${CLOUDFLARED_CONTAINER_NAME}
     restart: "no"
+    user: root  # Required to read root-owned 0600 tunnel credentials
     command: tunnel --no-autoupdate run
     environment:
       - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
     networks:
       - peta-network
     volumes:
-      - ./cloudflared:/etc/cloudflared
+      - ./cloudflared:/etc/cloudflared:ro
 
 volumes:
   postgres_peta_core:
@@ -254,6 +257,10 @@ networks:
 ```
 
 #### 3. Create .env File
+
+Create this file as the deployment user with mode `0600`; do not use a symbolic
+link or share it with group or other users. The automated installer enforces
+these constraints and keeps its deployment directory at mode `0700`.
 
 ```bash
 # ====================================
@@ -434,6 +441,8 @@ When `peta-core` runs in Docker (`PETA_CORE_IN_DOCKER=true`):
 docker run -i --rm --init ... petaio/mcp-runner:latest <original-command> <original-args...>
 ```
 
+When the server has configured environment variables, the runner uses its bundled Python 3 to read one JSON line from stdin and execute the original command with those variables. MCP traffic follows on the same stream. The Docker CLI receives its normal host environment and no configured values in its arguments.
+
 Important boundary for v1:
 
 - `peta-core` does not auto-detect or auto-mount arbitrary host project directories.
@@ -579,7 +588,16 @@ curl -X POST http://localhost:3002/admin \
 
 ### Configuration Directory
 
-Cloudflared configuration files are stored in the `./cloudflared` directory, which is mounted to the container's `/etc/cloudflared`. Configuration is automatically generated and managed through the API.
+Cloudflared configuration files are stored in the `./cloudflared` directory, which is mounted to the container's `/etc/cloudflared`. The deployment directory and helper are created under `umask 077`, `./cloudflared` is mode `0700`, and Peta Core atomically writes process-owned regular files with mode `0600`. Cloudflared runs as root so it can read those owner-only files. Configuration is automatically generated and managed through the API.
+
+Peta Core refuses to replace symbolic links, hard links, permissive files, or files owned by another account. To upgrade an existing installation, run these steps from the deployment directory.
+
+1. Stop Peta Core and Cloudflared. Make `./cloudflared` and its files owned by the account that runs Peta Core (UID 0 in the generated Docker setup). Set the directory to `0700` and each regular file to `0600`.
+2. Set `PETA_CLOUDFLARED_CREDENTIALS_KEY` in the protected `.env` file and pass it to **peta-core** as in the Compose example. Generate a new key only for the first migration from plaintext. For an encrypted database, restore its matching key. Set `user: root` and mount `./cloudflared:/etc/cloudflared:ro` on the **cloudflared** service. Keep the Peta Core mount writable.
+3. Run `docker compose create --force-recreate cloudflared` to apply the new user and mount to the stopped container. A restart reuses the old container configuration.
+4. Run `docker compose up -d peta-core` and check the tunnel status through the Admin API. Core verifies the stored credentials before listening. Correct any key errors and retry with the matching key. Failed file generation leaves encrypted credentials available for a retry.
+
+When Core runs inside Docker it checks the sibling container's user and read-only configuration mount before starting or restarting it. Recreate an outdated or missing container on the host using step 3. Host-run Core uses Compose directly to apply configuration changes on startup and recreate Cloudflared on an explicit restart.
 
 ## ❓ FAQ
 
@@ -741,6 +759,8 @@ docker compose up -d
 
 ### Data Backup
 
+Store the matching `PETA_CLOUDFLARED_CREDENTIALS_KEY` in a separate secret store for the lifetime of each encrypted backup. Stop all Core workers before restoring the database. Restore that key before starting Core, even if the installer generated a new value for a fresh deployment directory. For a rollback to Core versions that read only plaintext credentials, restore a protected pre-migration snapshot with the corresponding Core version.
+
 ```bash
 # Backup PostgreSQL data
 docker compose exec postgres pg_dump -U peta peta_core_postgres > backup_$(date +%Y%m%d_%H%M%S).sql
@@ -751,12 +771,13 @@ docker compose exec -T postgres psql -U peta peta_core_postgres < backup_2025010
 
 ## 🔐 Security Recommendations
 
-1. **Change Default Passwords**: For production, be sure to change all default passwords
-2. **Use HTTPS**: Configure SSL certificates and enable HTTPS
-3. **Firewall Configuration**: Restrict database port (5434) to local access only
-4. **Regular Backups**: Set up automatic backup tasks
-5. **Log Auditing**: Regularly check access logs
-6. **Update Maintenance**: Keep up to date with the latest version
+1. **Protect Environment Secrets**: Keep `.env` current-user-owned with mode `0600` and never use a symbolic link
+2. **Change Default Passwords**: For production, be sure to change all default passwords
+3. **Use HTTPS**: Configure SSL certificates and enable HTTPS
+4. **Firewall Configuration**: Restrict database port (5434) to local access only
+5. **Regular Backups**: Set up automatic backup tasks
+6. **Log Auditing**: Regularly check access logs
+7. **Update Maintenance**: Keep up to date with the latest version
 
 ## 📞 Support and Feedback
 

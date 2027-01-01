@@ -7,12 +7,13 @@
  * - npm run start: peta-core runs on host, cloudflared runs in a standalone container
  */
 
-import { exec } from 'child_process';
+import { exec, execFile } from 'child_process';
 import { promisify } from 'util';
 import { createLogger } from '../logger/index.js';
 import { CLOUDFLARED_CONFIG } from '../config/cloudflaredConfig.js';
 
 const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
 const logger = createLogger('CloudflaredDockerService');
 
 export type ContainerStatus = 'running' | 'stopped' | 'not_exist';
@@ -138,34 +139,8 @@ export class CloudflaredDockerService {
     }
   }
 
-  /**
-   * Start cloudflared container
-   * Tries to start existing container first, then creates new one via docker-compose if needed
-   */
   async startContainer(): Promise<void> {
-    const containerName = CLOUDFLARED_CONFIG.CONTAINER_NAME;
-    const status = await this.getContainerStatus();
-
-    try {
-      if (status === 'running') {
-        logger.info({ containerName }, 'Container is already running');
-        return;
-      }
-
-      if (status === 'stopped') {
-        // Start existing stopped container
-        await execAsync(`docker start ${containerName}`, { timeout: 30000 });
-        logger.info({ containerName }, 'Started existing container');
-        return;
-      }
-
-      // Container doesn't exist, create it with docker-compose
-      await execAsync('docker compose up -d cloudflared', { timeout: 60000 });
-      logger.info({ containerName }, 'Created and started container via docker-compose');
-    } catch (error: any) {
-      logger.error({ error: error.message, containerName }, 'Failed to start container');
-      throw new Error(`Failed to start cloudflared container: ${error.message}`);
-    }
+    await this.runContainer('start');
   }
 
   /**
@@ -202,29 +177,40 @@ export class CloudflaredDockerService {
     }
   }
 
-  /**
-   * Restart cloudflared container
-   * If container doesn't exist, creates and starts it
-   */
   async restartContainer(): Promise<void> {
-    const containerName = CLOUDFLARED_CONFIG.CONTAINER_NAME;
-    const status = await this.getContainerStatus();
+    await this.runContainer('restart');
+  }
 
+  private async runContainer(action: 'start' | 'restart'): Promise<void> {
+    const containerName = CLOUDFLARED_CONFIG.CONTAINER_NAME;
     try {
-      if (status === 'running') {
-        await execAsync(`docker restart ${containerName}`, { timeout: 30000 });
-        logger.info({ containerName }, 'Container restarted successfully');
-      } else if (status === 'stopped') {
-        await execAsync(`docker start ${containerName}`, { timeout: 30000 });
-        logger.info({ containerName }, 'Started stopped container');
+      if (CLOUDFLARED_CONFIG.IN_DOCKER) {
+        await this.checkSiblingContainer();
+        await execFileAsync('docker', [action, containerName], { timeout: 30000 });
       } else {
-        // Container doesn't exist, create it
-        await execAsync('docker compose up -d cloudflared', { timeout: 60000 });
-        logger.info({ containerName }, 'Created and started container via docker-compose');
+        const args = ['compose', 'up', '-d', '--no-deps'];
+        if (action === 'restart') args.push('--force-recreate');
+        await execFileAsync('docker', [...args, 'cloudflared'], { timeout: 60000 });
       }
-    } catch (error: any) {
-      logger.error({ error: error.message, containerName }, 'Failed to restart container');
-      throw new Error(`Failed to restart cloudflared container: ${error.message}`);
+      logger.info({ action, containerName }, 'Cloudflared container started');
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error({ error: message, action, containerName }, 'Failed to start cloudflared container');
+      throw new Error(`Failed to ${action} cloudflared container: ${message}`);
+    }
+  }
+
+  private async checkSiblingContainer(): Promise<void> {
+    const { stdout } = await execFileAsync('docker', [
+      'inspect', '--type', 'container', '--format',
+      '[{{json .Config.User}},{{json .Mounts}}]', CLOUDFLARED_CONFIG.CONTAINER_NAME,
+    ], { timeout: 10000 });
+    const [user, mounts]: [string, { Destination: string; RW: boolean }[]] = JSON.parse(stdout);
+    const readOnly = mounts.some(mount =>
+      mount.Destination === CLOUDFLARED_CONFIG.CONTAINER_CONFIG_DIR && mount.RW === false
+    );
+    if (!/^(root|0)(:.*)?$/.test(user) || !readOnly) {
+      throw new Error('Update the Cloudflared user and read-only mount, then run docker compose create --force-recreate cloudflared on the host');
     }
   }
 
