@@ -48,7 +48,7 @@ chmod +x docker-deploy.sh
 
 The script will automatically:
 1. Check Docker environment
-2. Generate random passwords (JWT_SECRET, database password)
+2. Generate `JWT_SECRET`, a database password, and a random `PETA_CLOUDFLARED_CREDENTIALS_KEY` unless one is supplied in the environment. If supplied, keep passing it to Compose on every deployment. The installer leaves its `.env` entry empty.
 3. Create a private deployment directory and atomically publish `.env` with mode `0600`
 4. Validate separately provisioned Peta Auth runtime-secret files when Peta Auth is enabled
 5. Start all services (PostgreSQL + peta-core + optional peta-auth + Cloudflared)
@@ -198,6 +198,8 @@ services:
       DATABASE_URL: ${DATABASE_URL}
       BACKEND_PORT: ${BACKEND_PORT}
       JWT_SECRET: ${JWT_SECRET}
+      PETA_CLOUDFLARED_CREDENTIALS_KEY: ${PETA_CLOUDFLARED_CREDENTIALS_KEY}
+      PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS: ${PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS:-}
       LOG_LEVEL: ${LOG_LEVEL}
       LOG_PRETTY: ${LOG_PRETTY}
       CLOUDFLARED_CONTAINER_NAME: ${CLOUDFLARED_CONTAINER_NAME}
@@ -286,6 +288,11 @@ DATABASE_URL="postgresql://${DB_USER}:${DB_PASSWORD}@postgres:5432/${DB_NAME}?sc
 # ⚠️ Required: generate with `openssl rand -base64 32` before startup
 JWT_SECRET=
 
+# Required before storing Cloudflared credentials; keep separate from database backups.
+PETA_CLOUDFLARED_CREDENTIALS_KEY=
+# Rotation only: set to the old key for one successful startup, then remove it.
+# PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS=
+
 # -------------------- Peta Auth Configuration (Optional) --------------------
 # Enable the optional peta-auth Compose profile only after provisioning its secrets.
 PETA_AUTH_AUTOSTART=false
@@ -359,9 +366,14 @@ docker compose logs -f
 # JWT Secret (random string of at least 32 characters)
 JWT_SECRET=$(openssl rand -base64 32)
 
+# Cloudflared database credential key (exactly 32 random bytes, base64 encoded)
+PETA_CLOUDFLARED_CREDENTIALS_KEY=$(openssl rand -base64 32)
+
 # Database Password (strong password)
 DB_PASSWORD=$(openssl rand -base64 24)
 ```
+
+Peta Core encrypts `dns_conf.credentials` with AES-256-GCM before persistence. The first startup after upgrading migrates legacy plaintext rows before Cloudflared operations are available. Keep the key in a deployment secret store outside PostgreSQL backups. For rotation, provide the new active key and the old key as `PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS` for one successful startup, then remove the previous key.
 
 ### Optional Configuration
 
@@ -581,9 +593,9 @@ Cloudflared configuration files are stored in the `./cloudflared` directory, whi
 Peta Core refuses to replace symbolic links, hard links, permissive files, or files owned by another account. To upgrade an existing installation, run these steps from the deployment directory.
 
 1. Stop Peta Core and Cloudflared. Make `./cloudflared` and its files owned by the account that runs Peta Core (UID 0 in the generated Docker setup). Set the directory to `0700` and each regular file to `0600`.
-2. In your existing Compose file, set `user: root` and mount `./cloudflared:/etc/cloudflared:ro` on the **cloudflared** service. Keep the Peta Core mount writable.
+2. Set `PETA_CLOUDFLARED_CREDENTIALS_KEY` in the protected `.env` file and pass it to **peta-core** as in the Compose example. Generate a new key only for the first migration from plaintext. For an encrypted database, restore its matching key. Set `user: root` and mount `./cloudflared:/etc/cloudflared:ro` on the **cloudflared** service. Keep the Peta Core mount writable.
 3. Run `docker compose create --force-recreate cloudflared` to apply the new user and mount to the stopped container. A restart reuses the old container configuration.
-4. Start Peta Core and check the tunnel status through the Admin API. Peta Core starts the tunnel when a configuration exists.
+4. Run `docker compose up -d peta-core` and check the tunnel status through the Admin API. Core verifies the stored credentials before listening. Correct any key errors and retry with the matching key. Failed file generation leaves encrypted credentials available for a retry.
 
 When Core runs inside Docker it checks the sibling container's user and read-only configuration mount before starting or restarting it. Recreate an outdated or missing container on the host using step 3. Host-run Core uses Compose directly to apply configuration changes on startup and recreate Cloudflared on an explicit restart.
 
@@ -746,6 +758,8 @@ docker compose up -d
 ```
 
 ### Data Backup
+
+Store the matching `PETA_CLOUDFLARED_CREDENTIALS_KEY` in a separate secret store for the lifetime of each encrypted backup. Stop all Core workers before restoring the database. Restore that key before starting Core, even if the installer generated a new value for a fresh deployment directory. For a rollback to Core versions that read only plaintext credentials, restore a protected pre-migration snapshot with the corresponding Core version.
 
 ```bash
 # Backup PostgreSQL data

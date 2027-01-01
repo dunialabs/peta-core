@@ -1905,9 +1905,9 @@ null
 - If old configuration was locally created (`createdBy = 0`), automatically calls Cloud API to delete old tunnel
 - Externally created configurations (`createdBy = 1`) will not delete old tunnel
 - Automatically writes credential files to `./cloudflared/{tunnelId}.json` and `./cloudflared/credentials.json`
-- Calls `start-cloudflared-auto.cjs` script to restart cloudflared container
+- Restarts the Cloudflared container through the Docker service
 - If restart fails, still returns success (data saved), but `restarted: false` and includes a generic `restartError`; detailed restart diagnostics remain in server logs
-- Returned `dnsConf` data omits stored tunnel credentials; credentials are written only to the protected local runtime files
+- Returned `dnsConf` data omits stored tunnel credentials; PostgreSQL receives only an authenticated encrypted envelope, while plaintext credentials are written to the protected local runtime files required by Cloudflared
 
 **credentials object example**:
 
@@ -2047,10 +2047,10 @@ null
 
 1. **Strictly verify local settings**:
    - Check if database has configuration record with `type=1`
-   - Check if local credential file `cloudflared/{tunnelId}.json` exists
-   - Verify credential file contains required `TunnelSecret` field
+   - Authenticate stored credentials using the active key and regenerate the runtime files
+   - For records without stored credentials, validate the owner-only file `cloudflared/{tunnelId}.json` and its required `TunnelSecret` field
 2. **Execute restart**:
-   - Call `start-cloudflared-auto.cjs` script to restart container
+   - Restart the container through the Docker service
    - Verify container started successfully (status is `running`)
 3. **Return configuration information**:
    - Includes Tunnel ID, subdomain, and public access URL
@@ -2058,14 +2058,13 @@ null
 **Error Cases**:
 
 - If no configuration in database, returns `CLOUDFLARED_DATABASE_CONFIG_NOT_FOUND (8005)` error
-- If local file missing or format error, returns `CLOUDFLARED_LOCAL_FILE_NOT_FOUND (8006)` error
-- If restart script execution fails, returns `CLOUDFLARED_RESTART_FAILED (8003)` error
+- If credentials cannot be authenticated, local files cannot be regenerated, or required local credentials are unavailable, returns `CLOUDFLARED_LOCAL_FILE_NOT_FOUND (8006)` error
+- If the Docker restart fails, returns `CLOUDFLARED_RESTART_FAILED (8003)` error
 - If container status after startup is not `running`, returns `CLOUDFLARED_RESTART_FAILED (8003)` error
 
 **Important Notes**:
 
-- This operation will not automatically fix missing data or files
-- If data is incomplete, please use `UPDATE_CLOUDFLARED_CONFIG (8001)` to reconfigure first
+- If credentials are missing from both the database and local storage, use `UPDATE_CLOUDFLARED_CONFIG (8001)` to reconfigure first
 
 ---
 

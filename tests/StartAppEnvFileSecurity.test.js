@@ -54,6 +54,7 @@ test('startup keeps template settings alongside generated private database crede
 
     const contents = readFileSync(join(root, '.env'), 'utf8');
     expect(contents).toContain('JWT_SECRET=replace-me');
+    expect(contents).toMatch(/^PETA_CLOUDFLARED_CREDENTIALS_KEY="[A-Za-z0-9+/]{43}="$/m);
     expect(contents).toMatch(/^PETA_POSTGRES_PASSWORD="[a-f0-9]{64}"$/m);
     expect(contents).not.toContain('postgresql://example');
     expect(statSync(join(root, '.env')).mode & 0o777).toBe(0o600);
@@ -80,7 +81,8 @@ test('startup creates the minimal fallback with owner-only permissions', () => {
 
 test('startup preserves existing .env contents while removing broad permissions', () => {
   const root = mkdtempSync(join(tmpdir(), 'peta-core-start-env-'));
-  const environment = 'DATABASE_URL="postgresql://configured"\nJWT_SECRET=configured-secret\n';
+  const environment = 'DATABASE_URL="postgresql://configured"\nJWT_SECRET=configured-secret\n'
+    + `PETA_CLOUDFLARED_CREDENTIALS_KEY="${Buffer.alloc(32, 1).toString('base64')}"\n`;
 
   try {
     writeFileSync(join(root, '.env'), environment);

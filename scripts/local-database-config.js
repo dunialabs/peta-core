@@ -128,6 +128,9 @@ export function ensureLocalEnvFile({
     : 'PETA_POSTGRES_PASSWORD=""\nDATABASE_URL=""\n';
   let contents = replaceEnvAssignment(template, 'PETA_POSTGRES_PASSWORD', password);
   contents = replaceEnvAssignment(contents, 'DATABASE_URL', databaseUrl.toString());
+  if (environment.PETA_CLOUDFLARED_CREDENTIALS_KEY === undefined) {
+    contents = replaceEnvAssignment(contents, 'PETA_CLOUDFLARED_CREDENTIALS_KEY', randomBytes(32).toString('base64'));
+  }
 
   createPrivateEnvFile(envPath, contents);
   return { created: true, envPath };

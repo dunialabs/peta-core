@@ -65,6 +65,8 @@ services:
   #     - '${BACKEND_PORT:-3002}:3002'
   #   environment:
   #     - DATABASE_URL=${DATABASE_URL}
+  #     - PETA_CLOUDFLARED_CREDENTIALS_KEY=${PETA_CLOUDFLARED_CREDENTIALS_KEY}
+  #     - PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS=${PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS:-}
   #     - SKILLS_DIR=/data/skills
   #   volumes:
   #     - ./skills:/data/skills    # Skills directory (shared with skillsmcp)

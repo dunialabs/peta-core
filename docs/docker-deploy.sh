@@ -177,8 +177,7 @@ main() {
     if [ -e "$DEPLOY_DIR" ] || [ -L "$DEPLOY_DIR" ]; then
         log_error "Deployment path already exists: $DEPLOY_DIR"
         echo ""
-        log_info "If you need to redeploy, remove the directory using a literal-path-safe command for your shell"
-        log_info "Or enter the directory using a literal-path-safe command, then run docker compose up -d"
+        log_info "Keep the existing .env and its Cloudflared encryption key. To redeploy, run docker compose up -d in that directory."
         exit 1
     fi
     mkdir -p -m 700 -- "$DEPLOY_DIR"
@@ -215,6 +214,13 @@ main() {
     log_step "Generating random passwords"
     JWT_SECRET=$(generate_password 32)
     DB_PASSWORD=$(generate_password 24)
+    local generated_tunnel_key=""
+    if [ -z "${PETA_CLOUDFLARED_CREDENTIALS_KEY:-}" ]; then
+        unset PETA_CLOUDFLARED_CREDENTIALS_KEY
+        generated_tunnel_key=$(openssl rand -base64 32)
+    else
+        log_info "Keep providing PETA_CLOUDFLARED_CREDENTIALS_KEY through the environment on each deployment."
+    fi
     log_success "Password generation completed"
     
     # Create docker-compose.yml
@@ -256,6 +262,8 @@ services:
       DATABASE_URL: \${DATABASE_URL}
       BACKEND_PORT: \${BACKEND_PORT}
       JWT_SECRET: \${JWT_SECRET}
+      PETA_CLOUDFLARED_CREDENTIALS_KEY: \${PETA_CLOUDFLARED_CREDENTIALS_KEY}
+      PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS: \${PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS:-}
       LOG_LEVEL: \${LOG_LEVEL}
       LOG_PRETTY: \${LOG_PRETTY}
       LAZY_START_ENABLED: \${LAZY_START_ENABLED}
@@ -397,6 +405,11 @@ DATABASE_URL="postgresql://\${DB_USER}:\${DB_PASSWORD}@postgres:5432/\${DB_NAME}
 # -------------------- JWT Secret Configuration --------------------
 JWT_SECRET=${JWT_SECRET}
 
+# -------------------- Cloudflared Credential Encryption --------------------
+PETA_CLOUDFLARED_CREDENTIALS_KEY=${generated_tunnel_key}
+# Rotation only: set the old key for one successful startup, then clear it.
+PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS=
+
 # -------------------- Logging Configuration (Pino Logger) --------------------
 LOG_LEVEL=info
 LOG_PRETTY=false
@@ -505,6 +518,7 @@ EOF
         echo -e "     ${YELLOW}DB_USER=<existing database username>${NC}"
         echo -e "     ${YELLOW}DB_PASSWORD=<existing database password>${NC}"
         echo -e "     ${YELLOW}DB_NAME=<existing database name>${NC}"
+        log_info "For encrypted tunnel records, restore the matching PETA_CLOUDFLARED_CREDENTIALS_KEY from your secret store before starting Core."
         echo ""
         echo -e "  3. After modification, start services:"
         echo -e "     ${BLUE}cd $(pwd) && docker compose up -d${NC}"

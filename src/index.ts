@@ -609,6 +609,15 @@ export async function startApplication() {
       }
     });
 
+    // Encrypt or rotate stored Cloudflared credentials before accepting requests.
+    const cloudflaredService = CloudflaredService.getInstance();
+    try {
+      await cloudflaredService.migrateStoredCredentials();
+    } catch (error) {
+      appLogger.fatal({ error }, 'Failed to encrypt stored cloudflared credentials');
+      throw error;
+    }
+
     // Start server - supports HTTPS first, falls back to HTTP on failure
     const port = parseInt(process.env.BACKEND_PORT || '3002');
     const httpsPort = parseInt(process.env.BACKEND_HTTPS_PORT || String(port));
@@ -690,7 +699,6 @@ export async function startApplication() {
     // ==================== Auto-start Cloudflared ====================
     try {
       appLogger.info('Checking cloudflared auto-start...');
-      const cloudflaredService = CloudflaredService.getInstance();
       await cloudflaredService.autoStartIfConfigExists();
     } catch (error) {
       appLogger.error({ error }, 'Failed to auto-start cloudflared (non-fatal, continuing...)');
