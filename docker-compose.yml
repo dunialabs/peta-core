@@ -5,10 +5,25 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: peta
-      POSTGRES_PASSWORD: peta123
+      POSTGRES_PASSWORD: '${PETA_POSTGRES_PASSWORD:-}'
       POSTGRES_DB: peta_mcp_gateway
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        if [ -z "$$POSTGRES_PASSWORD" ]; then
+          echo 'PETA_POSTGRES_PASSWORD is required; generate a unique value before starting PostgreSQL.' >&2
+          exit 1
+        fi
+        if [ "$$POSTGRES_PASSWORD" = "peta123" ]; then
+          echo 'Refusing the tracked PostgreSQL password; generate a unique PETA_POSTGRES_PASSWORD.' >&2
+          exit 1
+        fi
+        exec /usr/local/bin/docker-entrypoint.sh "$$@"
+      - peta-postgres-entrypoint
+    command: ['postgres']
     ports:
-      - '${PETA_POSTGRES_PORT:-5433}:5432'
+      - '127.0.0.1:${PETA_POSTGRES_PORT:-5433}:5432'
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -49,7 +64,7 @@ services:
   #   ports:
   #     - '${BACKEND_PORT:-3002}:3002'
   #   environment:
-  #     - DATABASE_URL=postgresql://peta:peta123@postgres:5432/peta_mcp_gateway?schema=public
+  #     - DATABASE_URL=${DATABASE_URL}
   #     - SKILLS_DIR=/data/skills
   #   volumes:
   #     - ./skills:/data/skills    # Skills directory (shared with skillsmcp)
@@ -82,7 +97,7 @@ services:
     networks:
       - peta-core-network
     volumes:
-      - ./cloudflared:/etc/cloudflared
+      - ./cloudflared:/etc/cloudflared:ro
 
 volumes:
   postgres_data:

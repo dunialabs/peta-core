@@ -71,6 +71,7 @@ test('writes owner-only files and safely replaces an existing configuration', as
   );
 
   const updatedCredentials = JSON.parse(await readFile(path.join(configDir, 'tunnel-1.json'), 'utf8'));
+  await expect(service.checkLocalCredentialsFile('tunnel-1')).resolves.toBe(true);
   expect(updatedCredentials.TunnelSecret).toBe('replacement-secret');
   expect(await readFile(path.join(configDir, 'config.yml'), 'utf8')).toContain('replacement.example.com');
 });
@@ -81,6 +82,7 @@ test('rejects a symlinked credential target without changing its destination', a
   await mkdir(configDir, { mode: 0o700 });
   await writeFile(externalTarget, 'external-content', { mode: 0o600 });
   await symlink(externalTarget, path.join(configDir, 'tunnel-1.json'));
+  await expect(service.checkLocalCredentialsFile('tunnel-1')).rejects.toThrow('Refusing unsafe pre-existing cloudflared file');
 
   await expect(service.generateLocalFiles(
     'tunnel-1',

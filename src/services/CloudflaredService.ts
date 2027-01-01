@@ -770,8 +770,18 @@ export class CloudflaredService {
 
   private async readOwnerOnlyFile(filePath: string): Promise<string> {
     await this.ensureSecureConfigDirectory(path.dirname(filePath));
-    await this.inspectExistingOwnerOnlyFile(filePath);
-    return fs.readFile(filePath, 'utf8');
+    const expected = await this.inspectExistingOwnerOnlyFile(filePath);
+    const handle = await fs.open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const actual = await handle.stat();
+      this.assertOwnerOnlyRegularFile(actual);
+      if (!expected || expected.dev !== actual.dev || expected.ino !== actual.ino) {
+        throw new UnsafeCloudflaredPathError('Cloudflared file changed during open');
+      }
+      return await handle.readFile('utf8');
+    } finally {
+      await handle.close();
+    }
   }
 
   private sanitizeConfig<T extends Record<string, unknown>>(config: T): Omit<T, 'credentials'> {

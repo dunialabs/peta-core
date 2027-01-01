@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -49,10 +50,40 @@ test('clean installer default excludes Peta Auth and its secrets', () => {
     expect(compose).not.toContain('peta-auth:');
     expect(compose).not.toContain('peta_auth_');
     expect(compose.slice(compose.indexOf('  cloudflared:'), compose.indexOf('\nvolumes:'))).toContain('    user: root');
+    expect(compose).toContain('./cloudflared:/etc/cloudflared:ro');
     expect(environment).toContain('PETA_AUTH_AUTOSTART=false');
     expect(environment).toContain('PETA_AUTH_VERSION=1.3.0');
     expect(statSync(deployment).mode & 0o777).toBe(0o700);
     expect(statSync(join(deployment, 'cloudflared')).mode & 0o777).toBe(0o700);
+    expect(statSync(join(deployment, '.env')).mode & 0o777).toBe(0o600);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('installer rejects a symbolic-link deployment path without writing through it', () => {
+  const root = mkdtempSync(join(tmpdir(), 'peta-core-deploy-'));
+  const bin = join(root, 'bin');
+  const target = join(root, 'target');
+  const deployment = join(root, 'deployment');
+
+  try {
+    mkdirSync(bin);
+    mkdirSync(target);
+    symlinkSync(target, deployment);
+    writeExecutable(join(bin, 'docker'), '#!/bin/sh\nexit 0\n');
+    writeExecutable(join(bin, 'lsof'), '#!/bin/sh\nexit 1\n');
+
+    expect(() => execFileSync('/bin/bash', [deployScript], {
+      cwd: root,
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        DEPLOY_DIR: deployment,
+      },
+      stdio: 'ignore',
+    })).toThrow();
+    expect(existsSync(join(target, '.env'))).toBe(false);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -184,7 +215,7 @@ test('enabling Peta Auth rejects a symlinked secret file before reading it', () 
     writeExecutable(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n');
     writeExecutable(
       join(bin, 'stat'),
-      '#!/bin/sh\ncase "$1:$2" in\n  -f:%Su) id -un ;;\n  -f:%Lp) echo 600 ;;\n  *) exit 97 ;;\nesac\n',
+      `#!/bin/sh\ncase "$2" in\n  %Su|%U) id -un ;;\n  %Lp|%a) [ "$3" = "${deployment}" ] && echo 700 || echo 600 ;;\n  *) exit 97 ;;\nesac\n`,
     );
     writeExecutable(join(bin, 'wc'), '#!/bin/sh\necho unexpected-secret-read >&2\nexit 98\n');
 
@@ -236,7 +267,7 @@ test('enabling Peta Auth uses GNU stat formats on Linux', () => {
     writeExecutable(join(bin, 'uname'), '#!/bin/sh\necho Linux\n');
     writeExecutable(
       join(bin, 'stat'),
-      '#!/bin/sh\ncase "$1:$2" in\n  -c:%U) id -un ;;\n  -c:%a) echo 600 ;;\n  -f:*) echo misleading ;;\n  *) exit 97 ;;\nesac\n',
+      `#!/bin/sh\ncase "$1:$2" in\n  -c:%U) id -un ;;\n  -c:%a) [ "$3" = "${deployment}" ] && echo 700 || echo 600 ;;\n  -f:*) echo misleading ;;\n  *) exit 97 ;;\nesac\n`,
     );
 
     execFileSync('/bin/bash', [deployScript], {
@@ -276,7 +307,7 @@ test('enabling Peta Auth rejects an immediate secret parent with another owner',
     writeExecutable(join(bin, 'lsof'), '#!/bin/sh\nexit 1\n');
     writeExecutable(join(bin, 'curl'), '#!/bin/sh\nexit 0\n');
     writeExecutable(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n');
-    writeExecutable(join(bin, 'stat'), `#!/bin/sh\ncase "$2" in\n  %Su|%U) [ "$3" = "${secrets}" ] && echo other-user || id -un ;;\n  %Lp|%a) echo 600 ;;\nesac\n`);
+    writeExecutable(join(bin, 'stat'), `#!/bin/sh\ncase "$2" in\n  %Su|%U) [ "$3" = "${secrets}" ] && echo other-user || id -un ;;\n  %Lp|%a) [ "$3" = "${deployment}" ] && echo 700 || echo 600 ;;\nesac\n`);
 
     expect(() => execFileSync('/bin/bash', [deployScript], {
       cwd: root,
@@ -356,7 +387,7 @@ test('generated Peta Auth Compose keeps Auth private, scoped, and independently 
     writeExecutable(join(bin, 'sleep'), '#!/bin/sh\nexit 0\n');
     writeExecutable(
       join(bin, 'stat'),
-      '#!/bin/sh\ncase "$2" in %Su) id -un ;; %Lp) echo 600 ;; esac\n',
+      `#!/bin/sh\ncase "$2" in %Su|%U) id -un ;; %Lp|%a) [ "$3" = "${deployment}" ] && echo 700 || echo 600 ;; esac\n`,
     );
 
     execFileSync('/bin/bash', [deployScript], {

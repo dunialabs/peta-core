@@ -22,52 +22,38 @@ import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import chalk from 'chalk';
 import ora from 'ora';
+import {
+  assertSafeLocalDatabaseConfig,
+  ensureLocalEnvFile,
+} from './local-database-config.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-/**
- * Ensure .env file exists, copy from .env.example if needed
- */
-function ensureEnvFile() {
-  const envPath = path.join(process.cwd(), '.env');
-  const envExamplePath = path.join(process.cwd(), '.env.example');
-
-  // If .env exists, do nothing
-  if (fs.existsSync(envPath)) {
-    return;
-  }
-
-  // If .env.example doesn't exist, warn and create minimal .env
-  if (!fs.existsSync(envExamplePath)) {
-    console.log(chalk.yellow('⚠️  Warning: .env.example not found'));
-    console.log(chalk.gray('💡 Creating minimal .env file...'));
-    // Create minimal .env with DATABASE_URL
-    const minimalEnv = 'DATABASE_URL="postgresql://peta:peta123@localhost:5433/peta_mcp_gateway?schema=public"\n';
-    fs.writeFileSync(envPath, minimalEnv, 'utf8');
-    console.log(chalk.green('✅ Created minimal .env file\n'));
-    return;
-  }
-
-  // Copy .env.example to .env
-  try {
-    fs.copyFileSync(envExamplePath, envPath);
-    console.log(chalk.blue('📝 .env file not found, created from .env.example'));
+// Create a usable local environment without committing or reusing a shared password.
+try {
+  const { created } = ensureLocalEnvFile();
+  if (created) {
+    console.log(chalk.blue('📝 .env file not found, created with a generated PostgreSQL password'));
     console.log(chalk.yellow('💡 Please review and update .env with your configuration\n'));
-  } catch (error) {
-    console.log(chalk.red(`❌ Failed to create .env file: ${error.message}`));
-    process.exit(1);
   }
+} catch (error) {
+  console.log(chalk.red(`❌ Failed to create .env file: ${error.message}`));
+  process.exit(1);
 }
-
-// Ensure .env file exists before loading
-ensureEnvFile();
 
 // Load environment variables from .env file
 const dotenvPath = path.join(process.cwd(), '.env');
 if (fs.existsSync(dotenvPath)) {
   const dotenv = await import('dotenv');
   dotenv.config({ path: dotenvPath });
+}
+
+try {
+  assertSafeLocalDatabaseConfig(process.env);
+} catch (error) {
+  console.log(chalk.red(`❌ ${error.message}`));
+  process.exit(1);
 }
 
 // Determine environment
