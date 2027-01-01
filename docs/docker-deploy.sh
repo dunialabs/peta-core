@@ -181,12 +181,11 @@ main() {
         log_info "Or enter the directory using a literal-path-safe command, then run docker compose up -d"
         exit 1
     fi
-    mkdir -p -- "$DEPLOY_DIR"
+    mkdir -p -m 700 -- "$DEPLOY_DIR"
     if [ -L "$DEPLOY_DIR" ] || [ ! -d "$DEPLOY_DIR" ]; then
         log_error "Deployment path must be a newly created directory, not a symbolic link"
         exit 1
     fi
-    chmod 700 -- "$DEPLOY_DIR"
     current_user=$(id -un)
     if ! deploy_owner=$(secure_path_stat owner "$DEPLOY_DIR") || ! deploy_mode=$(secure_path_stat mode "$DEPLOY_DIR"); then
         log_error "Unable to inspect deployment directory ownership and permissions on this operating system"
@@ -369,7 +368,7 @@ EOF
         log_error "Unable to create a regular temporary .env file"
         exit 1
     fi
-    chmod 600 -- "$ENV_TMP"
+    chmod 600 "$ENV_TMP"
     cat > "$ENV_TMP" <<EOF
 # ====================================
 # Peta-Core Docker Deployment Environment Variables

@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -30,7 +31,6 @@ function runUntilDatabaseInitialization(root) {
     execFileSync(process.execPath, [startScript], {
       cwd: root,
       env: {
-        ...process.env,
         FORCE_COLOR: '0',
         PATH: `${bin}:${process.env.PATH}`,
         PETA_AUTH_AUTOSTART: 'false',
@@ -44,7 +44,7 @@ function runUntilDatabaseInitialization(root) {
   return failure;
 }
 
-test('startup atomically copies .env.example with owner-only permissions', () => {
+test('startup keeps template settings alongside generated private database credentials', () => {
   const root = mkdtempSync(join(tmpdir(), 'peta-core-start-env-'));
   const example = 'DATABASE_URL="postgresql://example"\nJWT_SECRET=replace-me\n';
 
@@ -52,7 +52,10 @@ test('startup atomically copies .env.example with owner-only permissions', () =>
     writeFileSync(join(root, '.env.example'), example);
     runUntilDatabaseInitialization(root);
 
-    expect(readFileSync(join(root, '.env'), 'utf8')).toBe(example);
+    const contents = readFileSync(join(root, '.env'), 'utf8');
+    expect(contents).toContain('JWT_SECRET=replace-me');
+    expect(contents).toMatch(/^PETA_POSTGRES_PASSWORD="[a-f0-9]{64}"$/m);
+    expect(contents).not.toContain('postgresql://example');
     expect(statSync(join(root, '.env')).mode & 0o777).toBe(0o600);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -65,9 +68,10 @@ test('startup creates the minimal fallback with owner-only permissions', () => {
   try {
     runUntilDatabaseInitialization(root);
 
-    expect(readFileSync(join(root, '.env'), 'utf8')).toContain(
-      'DATABASE_URL="postgresql://peta:peta123@localhost:5433/peta_mcp_gateway?schema=public"',
-    );
+    const contents = readFileSync(join(root, '.env'), 'utf8');
+    const password = contents.match(/^PETA_POSTGRES_PASSWORD="([a-f0-9]{64})"$/m)?.[1];
+    expect(password).toBeDefined();
+    expect(contents).toContain(`postgresql://peta:${password}@localhost:5433/peta_mcp_gateway?schema=public`);
     expect(statSync(join(root, '.env')).mode & 0o777).toBe(0o600);
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -85,6 +89,21 @@ test('startup preserves existing .env contents while removing broad permissions'
 
     expect(readFileSync(join(root, '.env'), 'utf8')).toBe(environment);
     expect(statSync(join(root, '.env')).mode & 0o777).toBe(0o600);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('startup refuses a hard link before changing its permissions', () => {
+  const root = mkdtempSync(join(tmpdir(), 'peta-core-start-env-'));
+  const target = join(root, 'target-env');
+  try {
+    writeFileSync(target, 'KEEP=true\n');
+    chmodSync(target, 0o644);
+    linkSync(target, join(root, '.env'));
+    const failure = runUntilDatabaseInitialization(root);
+    expect(String(failure.stdout)).toContain('single, unchanged regular file');
+    expect(statSync(target).mode & 0o777).toBe(0o644);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
