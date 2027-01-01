@@ -561,17 +561,18 @@ socket.on('ack', (data) => {
 Server automatically handles `set_capabilities` event:
 
 1. Verify user identity
-2. Get current complete configuration
-3. Extract and validate user submitted `enabled` fields
+2. Get the current effective configuration and the server/administrator minimum
+3. Extract and validate user submitted `enabled` and tool `dangerLevel` fields
 4. Update database (`user_preferences` field)
 5. Notify all active sessions of that user
 
 #### Validation Rules
 
 - ✅ Only accept existing server/tool/resource/prompt
-- ✅ Only save `enabled`, `description`, `dangerLevel` fields
+- ✅ Only save `enabled` fields and valid tool `dangerLevel` preferences
 - ✅ Ignore non-existent items or invalid fields
 - ✅ Do not allow expanding permissions (can only disable, cannot enable items disabled by admin)
+- ✅ Do not allow lowering a tool below the server or administrator `dangerLevel`; stricter user levels remain allowed
 
 ### 3. Automatic Notification Mechanism
 

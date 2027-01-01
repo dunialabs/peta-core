@@ -282,6 +282,7 @@ type SetCapabilitiesInput = {
 - Only `enabled` fields (and `tools.*.dangerLevel`) are persisted; other fields are ignored.
 - Non-existent servers/tools/resources/prompts are ignored (no error).
 - Invalid `dangerLevel` values are ignored.
+- A `dangerLevel` below the server or administrator baseline is ignored; users may still choose a stricter level.
 - If `data` is missing or not an object, the request may fail with server error.
 
 **Return Result** (data):
@@ -294,11 +295,12 @@ type SetCapabilitiesInput = {
 
 **Business Logic**:
 
-1. Get current complete capabilities via `handleGetCapabilities(userId)`
+1. Get the current effective capabilities and the server/administrator minimum
 2. Validate submitted configuration:
-   - Only save `enabled` fields
+   - Only save `enabled` fields and valid tool `dangerLevel` preferences
    - Skip non-existent servers/tools/resources/prompts
    - Ignore invalid data structures
+   - Keep the strictest server, administrator, or user `dangerLevel`
 3. Update `userPreferences` field in database
 4. Notify all active MCP sessions via `SessionStore.updateUserPreferences(userId)`
    - Sessions receive `tools/list_changed`, `resources/list_changed`, `prompts/list_changed` events
@@ -309,7 +311,7 @@ type SetCapabilitiesInput = {
 - Can only disable capabilities, not add new ones
 - Changes take effect immediately for all user's active sessions
 - User preferences are merged with admin permissions (admin takes precedence)
-- `dangerLevel` updates apply only to tools that exist in current capabilities
+- `dangerLevel` updates apply only to existing tools and cannot weaken the server or administrator baseline
 
 **Error Cases**:
 
@@ -851,7 +853,7 @@ The User API uses standard HTTP status codes in addition to application-level er
 
 2. **Permission Management**:
    - Use Admin API to set baseline permissions for users
-   - User's SET_CAPABILITIES only affects `enabled` flags, not add new capabilities
+   - User's SET_CAPABILITIES can disable existing capabilities or require a stricter tool `dangerLevel`, not add new capabilities
    - Admin permissions always take precedence
 
 3. **Security**:

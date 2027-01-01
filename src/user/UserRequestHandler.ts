@@ -15,8 +15,12 @@ import { SessionStore } from '../mcp/core/SessionStore.js';
 import { McpServerCapabilities } from '../mcp/types/mcp.js';
 import { createLogger } from '../logger/index.js';
 import { socketNotifier } from '../socket/SocketNotifier.js';
-import { DangerLevel, ServerAuthType, ServerCategory } from '../types/enums.js';
+import { ServerAuthType, ServerCategory } from '../types/enums.js';
 import { EncryptedData } from '../security/CryptoService.js';
+import {
+  isDangerLevel,
+  resolveEffectiveDangerLevel,
+} from '../mcp/services/DangerLevelPolicy.js';
 import {
   UserError,
   UserErrorCode,
@@ -85,13 +89,17 @@ export class UserRequestHandler {
     // Import dependencies dynamically
     const UserRepository = (await import('../repositories/UserRepository.js')).default;
 
-    // 1. Get current complete capabilities (for validation)
-    const currentCapabilities = await this.handleGetCapabilities(userId);
+    // 1. Get current complete capabilities and the administrator-controlled minimum.
+    const { CapabilitiesService } = await import('../mcp/services/CapabilitiesService.js');
+    const capabilitiesService = CapabilitiesService.getInstance();
+    const minimumCapabilities = await capabilitiesService.getCapabilitiesFromDatabase(userId);
+    const currentCapabilities = await capabilitiesService.getUserCapabilities(userId);
 
-    // 2. Extract and validate enabled fields (only save enabled for existing items)
+    // 2. Extract enabled fields and monotonic danger levels for existing items.
     const validatedPreferences = this.extractEnabledFields(
       submittedCapabilities,
       currentCapabilities,
+      minimumCapabilities,
     );
 
     // 3. Update database
@@ -108,17 +116,19 @@ export class UserRequestHandler {
   /**
    * Extract and validate enabled fields
    *
-   * Only save enabled status for server/tool/resource/prompt that exist in current.
+   * Only save enabled status and non-downgrading danger levels for items that exist in current.
    * Ignore other fields and non-existent items.
    *
    * @param submitted - User submitted complete configuration
    * @param current - Current actual complete configuration (for validation)
-   * @returns Validated user_preferences (only contains enabled fields)
+   * @param minimum - Server and administrator minimum configuration
+   * @returns Validated user_preferences with effective enabled and danger-level fields
    *
    */
   private extractEnabledFields(
     submitted: McpServerCapabilities,
     current: McpServerCapabilities,
+    minimum: McpServerCapabilities,
   ): McpServerCapabilities {
     // Start with a deep copy of current so non-overridable fields stay intact
     const merged: McpServerCapabilities = JSON.parse(JSON.stringify(current));
@@ -143,14 +153,22 @@ export class UserRequestHandler {
         }
 
         if (submittedTool.dangerLevel !== undefined) {
-          Object.keys(DangerLevel).includes(submittedTool.dangerLevel.toString());
-          if (this.isValidDangerLevel(submittedTool.dangerLevel)) {
-            merged[serverId].tools[toolName].dangerLevel = submittedTool.dangerLevel;
-          } else {
+          const minimumDangerLevel = minimum[serverId]?.tools?.[toolName]?.dangerLevel;
+          if (!isDangerLevel(submittedTool.dangerLevel)) {
             this.logger.debug(
               { serverId, toolName, dangerLevel: submittedTool.dangerLevel },
               'Skipping invalid dangerLevel',
             );
+          } else if (
+            resolveEffectiveDangerLevel(minimumDangerLevel, submittedTool.dangerLevel)
+              !== submittedTool.dangerLevel
+          ) {
+            this.logger.debug(
+              { serverId, toolName, dangerLevel: submittedTool.dangerLevel, minimumDangerLevel },
+              'Skipping dangerLevel below administrator minimum',
+            );
+          } else {
+            merged[serverId].tools[toolName].dangerLevel = submittedTool.dangerLevel;
           }
         }
       }
@@ -177,12 +195,6 @@ export class UserRequestHandler {
     }
 
     return merged;
-  }
-
-  private isValidDangerLevel(value: any): value is DangerLevel {
-    return Object.values(DangerLevel)
-      .filter((v): v is number => typeof v === 'number')
-      .includes(value);
   }
 
   /**

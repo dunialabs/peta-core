@@ -71,6 +71,7 @@ import { ApprovalStatus, DangerLevel, MCPEventLogType, PolicyDecision } from '..
 import { socketNotifier } from '../../socket/SocketNotifier.js';
 import { createLogger } from '../../logger/index.js';
 import { policyEngine } from '../services/PolicyEngine.js';
+import { resolveEffectiveDangerLevel } from '../services/DangerLevelPolicy.js';
 import { approvalService, ApprovalRateLimitError } from '../services/ApprovalService.js';
 import {
   RESERVED_CATALOG_TOOLS,
@@ -692,7 +693,10 @@ export class ProxySession {
           result.serverID,
           result.originalName,
         );
-        const effectiveDangerLevel = userDangerLevel ?? serverDangerLevel ?? DangerLevel.Silent;
+        const effectiveDangerLevel = resolveEffectiveDangerLevel(
+          serverDangerLevel,
+          userDangerLevel,
+        );
 
         if (toolCachePolicy && effectiveDangerLevel < DangerLevel.Approval) {
           // Also check policy engine — it can require approval independently of dangerLevel
@@ -811,7 +815,7 @@ export class ProxySession {
 
     const userDangerLevel = this.clientSession.getDangerLevel(result.serverID, result.originalName);
     const serverDangerLevel = targetServerContext!.getDangerLevel(result.originalName);
-    const dangerLevel: DangerLevel = userDangerLevel ?? serverDangerLevel ?? DangerLevel.Silent;
+    const dangerLevel = resolveEffectiveDangerLevel(serverDangerLevel, userDangerLevel);
 
     const policyResult = await policyEngine.evaluate({
       userId: this.userId,

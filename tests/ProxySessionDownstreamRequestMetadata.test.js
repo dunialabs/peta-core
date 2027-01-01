@@ -125,6 +125,7 @@ jest.unstable_mockModule('../dist/mcp/core/cache/ResultCacheService.js', () => (
   ResultCacheService: {
     instance: {
       enabled: false,
+      lookup: jest.fn(),
       resolveToolPolicy: jest.fn(() => null),
       resolveResourcePolicy: jest.fn(() => null),
       resolvePromptPolicy: jest.fn(() => null),
@@ -133,6 +134,9 @@ jest.unstable_mockModule('../dist/mcp/core/cache/ResultCacheService.js', () => (
 }));
 
 const { ProxySession } = await import('../dist/mcp/core/ProxySession.js');
+const { ClientSession } = await import('../dist/mcp/core/ClientSession.js');
+const { DangerLevel } = await import('../dist/types/enums.js');
+const { ResultCacheService } = await import('../dist/mcp/core/cache/ResultCacheService.js');
 
 function createClientSession(overrides = {}) {
   return {
@@ -190,6 +194,34 @@ describe('ProxySession downstream request metadata', () => {
     generateUniformRequestId.mockClear();
     logClientRequest.mockClear();
     policyEvaluate.mockClear();
+  });
+
+  test('administrator approval bypasses legacy cache lookup and reaches policy without user preferences', async () => {
+    const clientSession = createClientSession({
+      authContext: {
+        permissions: { 'server-1': { tools: { 'tool-1': { dangerLevel: DangerLevel.Approval } } } },
+        userPreferences: {},
+      },
+      getDangerLevel: ClientSession.prototype.getDangerLevel,
+    });
+    const proxySession = createProxySession(clientSession);
+    getServerContext.mockReturnValue({
+      connection: { callTool: jest.fn(async () => ({ content: [] })) },
+      capabilitiesConfig: {},
+      serverEntity: { serverId: 'server-1' },
+      getDangerLevel: () => DangerLevel.Silent,
+      clearTimeout: jest.fn(),
+    });
+    const cache = ResultCacheService.instance;
+    cache.enabled = true;
+    cache.resolveToolPolicy.mockReturnValueOnce({ scope: 'user' });
+    try {
+      await proxySession.handleToolCall({ method: 'tools/call', params: { name: 'custom-tool' } }, createExtra());
+      expect(policyEvaluate).toHaveBeenCalledWith(expect.objectContaining({ dangerLevel: DangerLevel.Approval }));
+      expect(cache.lookup).not.toHaveBeenCalled();
+    } finally {
+      cache.enabled = false;
+    }
   });
 
   test('tool calls rewrite progressToken to proxyRequestId while preserving other _meta fields', async () => {

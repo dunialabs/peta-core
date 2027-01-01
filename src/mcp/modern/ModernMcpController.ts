@@ -23,6 +23,7 @@ import { ServerManager } from '../core/ServerManager.js';
 import type { ServerContext } from '../core/ServerContext.js';
 import { findResourceName } from '../core/resourceCatalog.js';
 import { policyEngine } from '../services/PolicyEngine.js';
+import { configuredToolDangerLevel } from '../services/DangerLevelPolicy.js';
 import { approvalService, ApprovalRateLimitError } from '../services/ApprovalService.js';
 import { socketNotifier } from '../../socket/SocketNotifier.js';
 import { ResultCacheService } from '../core/cache/ResultCacheService.js';
@@ -348,8 +349,12 @@ export class ModernMcpController {
           this.logger.warn({ serverId: serverContext.serverID, toolName: tool.name }, 'Skipping tool with invalid x-mcp-header annotations');
           continue;
         }
-        const userDangerLevel = this.getUserToolDangerLevel(context.authContext, serverContext.serverID, tool.name);
-        const dangerLevel = userDangerLevel ?? serverContext.getDangerLevel(tool.name);
+        const dangerLevel = configuredToolDangerLevel(
+          context.authContext,
+          serverContext.serverID,
+          tool.name,
+          serverContext.getDangerLevel(tool.name),
+        );
         const originalResourceUri = supportsMcpApps ? this.getToolUiResourceUri(tool) : undefined;
         const proxiedResourceUri = originalResourceUri
           ? this.generateGatewayName(serverContext.id, originalResourceUri)
@@ -361,11 +366,13 @@ export class ModernMcpController {
           ...tool,
           name: this.generateGatewayName(serverContext.id, tool.name),
           _meta: nextMeta,
-          annotations: {
-            ...(tool.annotations ?? {}),
-            readOnlyHint: tool.annotations?.readOnlyHint === true || dangerLevel === DangerLevel.Silent,
-            destructiveHint: tool.annotations?.destructiveHint === true || dangerLevel === DangerLevel.Notification,
-          },
+          ...(dangerLevel !== undefined && {
+            annotations: {
+              ...tool.annotations,
+              readOnlyHint: tool.annotations?.readOnlyHint === true || dangerLevel === DangerLevel.Silent,
+              destructiveHint: tool.annotations?.destructiveHint === true || dangerLevel === DangerLevel.Notification,
+            },
+          }),
         });
       }
     }
@@ -438,7 +445,12 @@ export class ModernMcpController {
     if (tool) {
       this.validateToolHeaderAnnotations(context.req, tool, args);
     }
-    const dangerLevel = this.getUserToolDangerLevel(context.authContext, route.serverID, route.originalName) ?? serverContext.getDangerLevel(route.originalName) ?? DangerLevel.Silent;
+    const dangerLevel = configuredToolDangerLevel(
+      context.authContext,
+      route.serverID,
+      route.originalName,
+      serverContext.getDangerLevel(route.originalName),
+    ) ?? DangerLevel.Silent;
     const policyResult = await policyEngine.evaluate({ userId: context.authContext.userId, serverId: route.serverID, toolName: route.originalName, args, dangerLevel });
 
     if (policyResult.decision === PolicyDecision.Deny) {
@@ -1752,10 +1764,6 @@ export class ModernMcpController {
 
   private generateGatewayName(contextId: string, name: string): string {
     return `${name}_-_${contextId}`;
-  }
-
-  private getUserToolDangerLevel(authContext: AuthContext, serverID: string, toolName: string): DangerLevel | undefined {
-    return authContext.userPreferences[serverID]?.tools?.[toolName]?.dangerLevel;
   }
 
   private cacheScopeContext(authContext: AuthContext): CacheScopeContext {

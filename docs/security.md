@@ -196,6 +196,7 @@ Final Permission = Server-Level Enabled
 - Each layer can only restrict, not expand permissions
 - If any layer disables a capability, it is unavailable to the client
 - User preferences are merged with admin permissions (intersection, not union)
+- Both MCP transports use the strictest server, administrator, or user tool danger level for policy evaluation, cache eligibility, and tool listings. When all three levels are absent, tool listings preserve downstream annotations and execution defaults to Silent.
 - Real-time updates: Changes at any layer immediately affect active sessions
 
 ### Human-in-the-Loop Controls

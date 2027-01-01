@@ -5,6 +5,8 @@ const updateUser = jest.fn();
 const getUserSessions = jest.fn();
 const enqueueLog = jest.fn();
 const notifyPermissionChangedByUser = jest.fn();
+const getAllEnabledServers = jest.fn();
+const getServerContext = jest.fn();
 
 const session = {
   updatePermissions: jest.fn(),
@@ -30,7 +32,7 @@ jest.unstable_mockModule('../dist/mcp/core/SessionStore.js', () => ({
 }));
 
 jest.unstable_mockModule('../dist/mcp/core/ServerManager.js', () => ({
-  ServerManager: { instance: {} },
+  ServerManager: { instance: { getAllEnabledServers, getServerContext } },
 }));
 
 jest.unstable_mockModule('../dist/log/LogService.js', () => ({
@@ -54,6 +56,8 @@ jest.unstable_mockModule('../dist/logger/index.js', () => ({
 
 const { UserHandler } = await import('../dist/controllers/handlers/UserHandler.js');
 const { CapabilitiesService } = await import('../dist/mcp/services/CapabilitiesService.js');
+const { ServerContext } = await import('../dist/mcp/core/ServerContext.js');
+const { DangerLevel } = await import('../dist/types/enums.js');
 
 const emptyServerPermission = (enabled) => ({
   enabled,
@@ -83,6 +87,30 @@ describe('UserHandler permission updates', () => {
       return { ...storedUser };
     });
     getUserSessions.mockReturnValue([session]);
+  });
+
+  test('applies administrator approval without mutating another user’s server defaults', async () => {
+    const server = {
+      serverId: 'server-a',
+      enabled: true,
+      allowUserInput: false,
+      capabilities: JSON.stringify({ tools: { run: { enabled: true, dangerLevel: DangerLevel.Silent } } }),
+    };
+    const context = new ServerContext(server);
+    getAllEnabledServers.mockResolvedValue([server]);
+    getServerContext.mockReturnValue(context);
+    storedUser.permissions = JSON.stringify({
+      'server-a': { enabled: true, tools: { run: { dangerLevel: DangerLevel.Approval } } },
+    });
+    storedUser.userPreferences = JSON.stringify({
+      'server-a': { enabled: true, tools: { run: { enabled: true, dangerLevel: DangerLevel.Silent } } },
+    });
+    const service = CapabilitiesService.getInstance();
+    const result = await service.getUserCapabilities('user-1');
+    expect(result['server-a'].tools.run.dangerLevel).toBe(DangerLevel.Approval);
+    expect(context.getDangerLevel('run')).toBe(DangerLevel.Silent);
+    context.tools = { tools: [{ name: 'run', annotations: { destructiveHint: true } }] };
+    expect(context.getMcpCapabilities().tools.run.dangerLevel).toBe(DangerLevel.Silent);
   });
 
   test.each([

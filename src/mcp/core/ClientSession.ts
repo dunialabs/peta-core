@@ -12,6 +12,7 @@ import { LogService } from '../../log/LogService.js';
 import ServerRepository from '../../repositories/ServerRepository.js';
 import { createLogger } from '../../logger/index.js';
 import { socketNotifier } from '../../socket/SocketNotifier.js';
+import { configuredToolDangerLevel } from '../services/DangerLevelPolicy.js';
 /**
  * MCP Client session object
  */
@@ -513,8 +514,7 @@ export class ClientSession {
   }
 
   getDangerLevel(serverID: string, toolName: string): DangerLevel | undefined {
-    const dangerLevel = this.userPreferences[serverID]?.tools?.[toolName]?.dangerLevel;
-    return dangerLevel;
+    return configuredToolDangerLevel(this.authContext, serverID, toolName);
   }
 
   // Get all server tools within permission scope
@@ -542,8 +542,12 @@ export class ClientSession {
 
         // Namespace tool names per server and keep the MCP App view URI in the same proxy namespace.
         const prefixedTools = filteredTools.map((tool: Tool) => {
-          const userDangerLevel = this.getDangerLevel(serverContext.serverID, tool.name);
-          let dangerLevel = userDangerLevel ?? serverContext.getDangerLevel(tool.name);
+          const dangerLevel = configuredToolDangerLevel(
+            this.authContext,
+            serverContext.serverID,
+            tool.name,
+            serverContext.getDangerLevel(tool.name),
+          );
           let readonly = tool.annotations?.readOnlyHint === true;
           let destructiveHint = tool.annotations?.destructiveHint === true;
           if (destructiveHint !== true && dangerLevel === DangerLevel.Notification) {
