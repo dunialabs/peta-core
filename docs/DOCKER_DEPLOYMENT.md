@@ -49,7 +49,7 @@ chmod +x docker-deploy.sh
 The script will automatically:
 1. Check Docker environment
 2. Generate random passwords (JWT_SECRET, database password)
-3. Create docker-compose.yml and .env files
+3. Create a private deployment directory and atomically publish `.env` with mode `0600`
 4. Validate separately provisioned Peta Auth runtime-secret files when Peta Auth is enabled
 5. Start all services (PostgreSQL + peta-core + optional peta-auth + Cloudflared)
 6. Wait for health checks to pass
@@ -128,8 +128,10 @@ chmod +x docker-deploy.sh
 #### 1. Create Deployment Directory
 
 ```bash
-mkdir peta-core-deployment
+umask 077
+mkdir -m 0700 peta-core-deployment
 cd peta-core-deployment
+mkdir -m 0700 cloudflared
 ```
 
 #### 2. Create docker-compose.yml File
@@ -226,13 +228,14 @@ services:
     image: cloudflare/cloudflared:latest
     container_name: ${CLOUDFLARED_CONTAINER_NAME}
     restart: "no"
+    user: root  # Required to read root-owned 0600 tunnel credentials
     command: tunnel --no-autoupdate run
     environment:
       - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
     networks:
       - peta-network
     volumes:
-      - ./cloudflared:/etc/cloudflared
+      - ./cloudflared:/etc/cloudflared:ro
 
 volumes:
   postgres_peta_core:
@@ -252,6 +255,10 @@ networks:
 ```
 
 #### 3. Create .env File
+
+Create this file as the deployment user with mode `0600`; do not use a symbolic
+link or share it with group or other users. The automated installer enforces
+these constraints and keeps its deployment directory at mode `0700`.
 
 ```bash
 # ====================================
@@ -422,6 +429,8 @@ When `peta-core` runs in Docker (`PETA_CORE_IN_DOCKER=true`):
 docker run -i --rm --init ... petaio/mcp-runner:latest <original-command> <original-args...>
 ```
 
+When the server has configured environment variables, the runner uses its bundled Python 3 to read one JSON line from stdin and execute the original command with those variables. MCP traffic follows on the same stream. The Docker CLI receives its normal host environment and no configured values in its arguments.
+
 Important boundary for v1:
 
 - `peta-core` does not auto-detect or auto-mount arbitrary host project directories.
@@ -567,7 +576,16 @@ curl -X POST http://localhost:3002/admin \
 
 ### Configuration Directory
 
-Cloudflared configuration files are stored in the `./cloudflared` directory, which is mounted to the container's `/etc/cloudflared`. Configuration is automatically generated and managed through the API.
+Cloudflared configuration files are stored in the `./cloudflared` directory, which is mounted to the container's `/etc/cloudflared`. The deployment directory and helper are created under `umask 077`, `./cloudflared` is mode `0700`, and Peta Core atomically writes process-owned regular files with mode `0600`. Cloudflared runs as root so it can read those owner-only files. Configuration is automatically generated and managed through the API.
+
+Peta Core refuses to replace symbolic links, hard links, permissive files, or files owned by another account. To upgrade an existing installation, run these steps from the deployment directory.
+
+1. Stop Peta Core and Cloudflared. Make `./cloudflared` and its files owned by the account that runs Peta Core (UID 0 in the generated Docker setup). Set the directory to `0700` and each regular file to `0600`.
+2. In your existing Compose file, set `user: root` and mount `./cloudflared:/etc/cloudflared:ro` on the **cloudflared** service. Keep the Peta Core mount writable.
+3. Run `docker compose create --force-recreate cloudflared` to apply the new user and mount to the stopped container. A restart reuses the old container configuration.
+4. Start Peta Core and check the tunnel status through the Admin API. Peta Core starts the tunnel when a configuration exists.
+
+When Core runs inside Docker it checks the sibling container's user and read-only configuration mount before starting or restarting it. Recreate an outdated or missing container on the host using step 3. Host-run Core uses Compose directly to apply configuration changes on startup and recreate Cloudflared on an explicit restart.
 
 ## ❓ FAQ
 
@@ -739,12 +757,13 @@ docker compose exec -T postgres psql -U peta peta_core_postgres < backup_2025010
 
 ## 🔐 Security Recommendations
 
-1. **Change Default Passwords**: For production, be sure to change all default passwords
-2. **Use HTTPS**: Configure SSL certificates and enable HTTPS
-3. **Firewall Configuration**: Restrict database port (5434) to local access only
-4. **Regular Backups**: Set up automatic backup tasks
-5. **Log Auditing**: Regularly check access logs
-6. **Update Maintenance**: Keep up to date with the latest version
+1. **Protect Environment Secrets**: Keep `.env` current-user-owned with mode `0600` and never use a symbolic link
+2. **Change Default Passwords**: For production, be sure to change all default passwords
+3. **Use HTTPS**: Configure SSL certificates and enable HTTPS
+4. **Firewall Configuration**: Restrict database port (5434) to local access only
+5. **Regular Backups**: Set up automatic backup tasks
+6. **Log Auditing**: Regularly check access logs
+7. **Update Maintenance**: Keep up to date with the latest version
 
 ## 📞 Support and Feedback
 

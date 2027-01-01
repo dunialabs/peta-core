@@ -1,6 +1,7 @@
 import type { Implementation } from '@modelcontextprotocol/sdk/types.js';
 
 const MAX_SSE_EVENT_BYTES = 64 * 1024;
+const MAX_RESPONSE_BYTES = 1024 * 1024;
 
 export type JsonObject = Record<string, unknown>;
 
@@ -99,10 +100,17 @@ export async function readJsonRpcResponse<T>(response: Response, expectedId: Jso
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    let responseBytes = 0;
     try {
       while (true) {
         const { done, value } = await reader.read();
-        buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
+        if (value) {
+          responseBytes = addResponseBytes(responseBytes, value.byteLength);
+          buffer += decoder.decode(value, { stream: true });
+        }
+        if (done) {
+          buffer += decoder.decode();
+        }
         let boundary = /(?:\r\n|\r|\n){2}/.exec(buffer);
         while (boundary) {
           const event = buffer.slice(0, boundary.index);
@@ -128,15 +136,19 @@ export async function readJsonRpcResponse<T>(response: Response, expectedId: Jso
         }
       }
     } finally {
-      await reader.cancel();
-      reader.releaseLock();
+      try {
+        await reader.cancel();
+      } finally {
+        reader.releaseLock();
+      }
     }
     throw new Error('Modern downstream response did not include a matching JSON-RPC response');
   }
 
+  const responseText = await readResponseText(response);
   let candidate: unknown;
   try {
-    candidate = await response.json();
+    candidate = JSON.parse(responseText);
   } catch {
     throw new Error('Modern downstream response was not valid JSON');
   }
@@ -145,6 +157,43 @@ export async function readJsonRpcResponse<T>(response: Response, expectedId: Jso
     throw new Error('Modern downstream response did not include a matching JSON-RPC response');
   }
   return result;
+}
+
+async function readResponseText(response: Response): Promise<string> {
+  if (!response.body) {
+    return '';
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  const chunks: string[] = [];
+  let responseBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (value) {
+        responseBytes = addResponseBytes(responseBytes, value.byteLength);
+        chunks.push(decoder.decode(value, { stream: true }));
+      }
+      if (done) {
+        chunks.push(decoder.decode());
+        return chunks.join('');
+      }
+    }
+  } finally {
+    try {
+      await reader.cancel();
+    } finally {
+      reader.releaseLock();
+    }
+  }
+}
+
+function addResponseBytes(currentBytes: number, chunkBytes: number): number {
+  const nextBytes = currentBytes + chunkBytes;
+  if (nextBytes > MAX_RESPONSE_BYTES) {
+    throw new Error('Modern downstream response exceeded the total size limit');
+  }
+  return nextBytes;
 }
 
 function parseSseEvent<T>(event: string, expectedId: JsonRpcId): JsonRpcResponse<T> | undefined {
