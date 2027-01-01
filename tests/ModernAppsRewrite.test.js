@@ -71,6 +71,24 @@ describe('ModernAppsRewrite', () => {
     });
   });
 
+  test('routes expanded template URIs by catalog name and rejects disabled or temporary routes', () => {
+    const controller = new ModernMcpController();
+    const auth = { userId: 'user-1', permissions: grantedPermissions(), userPreferences: {} };
+    const context = serverManagerInstance.availableServers[0];
+    context.resourceTemplates = {
+      resourceTemplates: [{ name: 'item', uriTemplate: 'resource://one/{id}' }],
+    };
+    const uri = 'resource://one/42_-_ctx-1';
+    expect(controller.resolveResourceUri(auth, uri)).toEqual({
+      serverID: 'server-1', originalName: 'resource://one/42', resourceName: 'item',
+    });
+    auth.permissions['server-1'].resources.item = { enabled: false };
+    expect(controller.resolveResourceUri(auth, uri)).toBeNull();
+    auth.permissions = grantedPermissions();
+    context.serverEntity.allowUserInput = true;
+    expect(controller.resolveResourceUri(auth, uri)).toBeNull();
+  });
+
   test('rewrites MCP app resource URIs in tool metadata', () => {
     const controller = new ModernMcpController();
     const result = controller.listTools({

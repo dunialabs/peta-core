@@ -15,6 +15,11 @@ import { execSync } from 'child_process';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import fs from 'fs';
+import dotenv from 'dotenv';
+import {
+  assertSafeLocalDatabaseConfig,
+  ensureLocalEnvFile,
+} from './local-database-config.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -143,6 +148,10 @@ async function startDatabaseContainer() {
     log('   Database should be started via docker-compose', colors.gray);
     return false; // Return false to indicate we didn't start it, but it's expected
   }
+
+  const { envPath } = ensureLocalEnvFile();
+  dotenv.config({ path: envPath });
+  assertSafeLocalDatabaseConfig(process.env, { requireComposePassword: true });
 
   log('🐳 Starting PostgreSQL database container...', colors.blue);
 

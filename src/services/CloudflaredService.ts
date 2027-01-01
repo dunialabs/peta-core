@@ -7,13 +7,26 @@
 
 import { AdminError, AdminErrorCode } from '../types/admin.types.js';
 import { prisma } from '../config/prisma.js';
+import { constants, type Stats } from 'fs';
 import fs from 'fs/promises';
+import { randomUUID } from 'crypto';
 import path from 'path';
 import { createLogger } from '../logger/index.js';
 import { CLOUDFLARED_CONFIG } from '../config/cloudflaredConfig.js';
+import { CloudflaredCredentialCipher } from '../security/CloudflaredCredentialCipher.js';
 import { CloudflaredDockerService } from './CloudflaredDockerService.js';
 
 const logger = createLogger('CloudflaredService');
+const OWNER_ONLY_DIRECTORY_MODE = 0o700;
+const OWNER_ONLY_FILE_MODE = 0o600;
+const PERMISSION_MODE_MASK = 0o777;
+
+class UnsafeCloudflaredPathError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnsafeCloudflaredPathError';
+  }
+}
 
 // Get Docker service instance
 const dockerService = CloudflaredDockerService.getInstance();
@@ -59,6 +72,69 @@ export class CloudflaredService {
   // ==================== Core Business Methods ====================
 
   /**
+   * Encrypt legacy plaintext rows and credentials protected by the previous rotation key.
+   * This must complete before the application accepts Cloudflared operations.
+   */
+  async migrateStoredCredentials(): Promise<void> {
+    const records = await prisma.dnsConf.findMany({
+      where: { credentials: { not: '' } },
+      select: { id: true, credentials: true },
+    });
+    const migrations: Array<{ id: number; previousValue: string; encryptedValue: string }> = [];
+
+    for (const record of records) {
+      let plaintext: string;
+
+      if (!CloudflaredCredentialCipher.isEncrypted(record.credentials)) {
+        plaintext = record.credentials;
+      } else {
+        try {
+          CloudflaredCredentialCipher.decrypt(record.credentials);
+          continue;
+        } catch (error) {
+          if (!process.env.PETA_CLOUDFLARED_CREDENTIALS_KEY_PREVIOUS?.trim()) {
+            throw error;
+          }
+          plaintext = CloudflaredCredentialCipher.decryptWithPreviousKey(record.credentials);
+        }
+      }
+
+      migrations.push({
+        id: record.id,
+        previousValue: record.credentials,
+        encryptedValue: CloudflaredCredentialCipher.encrypt(plaintext),
+      });
+    }
+
+    if (migrations.length > 0) {
+      await prisma.$transaction(
+        migrations.map((migration) => prisma.dnsConf.updateMany({
+          where: {
+            id: migration.id,
+            credentials: migration.previousValue,
+          },
+          data: { credentials: migration.encryptedValue },
+        })),
+      );
+    }
+
+    const persistedRecords = await prisma.dnsConf.findMany({
+      where: { credentials: { not: '' } },
+      select: { credentials: true },
+    });
+    for (const record of persistedRecords) {
+      if (!CloudflaredCredentialCipher.isEncrypted(record.credentials)) {
+        throw new Error('Cloudflared credential migration left a plaintext database row');
+      }
+      CloudflaredCredentialCipher.decrypt(record.credentials);
+    }
+
+    if (migrations.length > 0) {
+      logger.info({ migratedRecords: migrations.length }, 'Encrypted stored cloudflared credentials');
+    }
+  }
+
+  /**
    * Update cloudflared configuration
    * @param proxyId - Proxy ID
    * @param tunnelId - Tunnel ID
@@ -81,6 +157,7 @@ export class CloudflaredService {
   }> {
     this.assertSafeTunnelId(tunnelId);
     const now = Math.floor(Date.now() / 1000);
+    const encryptedCredentials = CloudflaredCredentialCipher.encrypt(JSON.stringify(credentials));
 
     // Query existing configuration
     const existingRecord = await prisma.dnsConf.findFirst({
@@ -116,7 +193,7 @@ export class CloudflaredService {
           publicIp,
           updateTime: now,
           createdBy: 1, // Mark as created by external API
-          credentials: JSON.stringify(credentials) // Store credentials as JSON string
+          credentials: encryptedCredentials
         }
       });
     } else {
@@ -131,7 +208,7 @@ export class CloudflaredService {
           addtime: now,
           updateTime: now,
           createdBy: 1, // Mark as created by external API
-          credentials: JSON.stringify(credentials) // Store credentials as JSON string
+          credentials: encryptedCredentials
         }
       });
     }
@@ -344,16 +421,17 @@ export class CloudflaredService {
       where: { type: 1 }
     });
 
-    if (dnsConf) {
-      // Try to regenerate files from database credentials
-      if (dnsConf.credentials) {
-        try {
-          const credentials = JSON.parse(dnsConf.credentials);
-          await this.generateLocalFiles(tunnelId, credentials, dnsConf.subdomain);
-          logger.info({ tunnelId }, 'Regenerated local files from database credentials');
-        } catch (error: any) {
-          logger.warn({ error: error.message }, 'Failed to regenerate files from database, using existing files');
-        }
+    if (dnsConf?.credentials) {
+      try {
+        const credentials = this.decryptStoredCredentials(dnsConf.credentials);
+        await this.generateLocalFiles(tunnelId, credentials, dnsConf.subdomain);
+        logger.info({ tunnelId }, 'Regenerated local files from database credentials');
+      } catch (error) {
+        logger.error({ error, tunnelId }, 'Failed to regenerate cloudflared files from database credentials');
+        throw new AdminError(
+          'Cloudflared local setup is unavailable',
+          AdminErrorCode.CLOUDFLARED_LOCAL_FILE_NOT_FOUND
+        );
       }
     }
 
@@ -489,29 +567,14 @@ export class CloudflaredService {
 
     const tunnelId = dnsConf.tunnelId;
 
-    // 3. Check if we have credentials in database
     if (dnsConf.credentials) {
-      try {
-        const credentials = JSON.parse(dnsConf.credentials);
-        if (credentials.TunnelSecret) {
-          // Have valid credentials in database, generate files and start
-          logger.info('Found credentials in database, generating local files...');
-          await this.generateLocalFiles(tunnelId, credentials, dnsConf.subdomain);
-          
-          // Ensure image exists (only for non-Docker deployment)
-          await dockerService.ensureImageExists();
-          
-          // Start container
-          await dockerService.startContainer();
-          
-          // Log prominent success message
-          this.logSuccessfulStart(dnsConf.subdomain);
-          logger.info({ subdomain: dnsConf.subdomain }, 'Cloudflared auto-started successfully');
-          return;
-        }
-      } catch (error: any) {
-        logger.warn({ error: error.message }, 'Failed to parse credentials from database');
-      }
+      const credentials = this.decryptStoredCredentials(dnsConf.credentials);
+      await this.generateLocalFiles(tunnelId, credentials, dnsConf.subdomain);
+      await dockerService.ensureImageExists();
+      await dockerService.startContainer();
+      this.logSuccessfulStart(dnsConf.subdomain);
+      logger.info({ subdomain: dnsConf.subdomain }, 'Cloudflared auto-started successfully');
+      return;
     }
 
     // 4. No credentials in database, check local files
@@ -524,13 +587,13 @@ export class CloudflaredService {
       // Read credentials from local file to generate config.yml
       try {
         const credentialsPath = this.getTunnelCredentialsPath(tunnelId);
-        const credentialsContent = await fs.readFile(credentialsPath, 'utf8');
+        const credentialsContent = await this.readOwnerOnlyFile(credentialsPath);
         const credentials = JSON.parse(credentialsContent);
         
         // Generate config.yml
         const configYaml = this.generateConfigYaml(tunnelId, dnsConf.subdomain);
-        const configPath = path.join(CLOUDFLARED_CONFIG.CONFIG_DIR, 'config.yml');
-        await fs.writeFile(configPath, configYaml, 'utf8');
+        const configPath = path.join(path.resolve(CLOUDFLARED_CONFIG.CONFIG_DIR), 'config.yml');
+        await this.writeOwnerOnlyFile(configPath, configYaml);
         
         // Ensure image exists (only for non-Docker deployment)
         await dockerService.ensureImageExists();
@@ -595,32 +658,197 @@ export class CloudflaredService {
    */
   async generateLocalFiles(tunnelId: string, credentials: TunnelCredentials, subdomain: string): Promise<void> {
     const credentialsFile = this.getTunnelCredentialsPath(tunnelId);
-    const configDir = CLOUDFLARED_CONFIG.CONFIG_DIR;
+    const configDir = await this.ensureSecureConfigDirectory(CLOUDFLARED_CONFIG.CONFIG_DIR);
+    const credentialsJson = JSON.stringify(credentials, null, 2);
     
-    // Ensure config directory exists
-    await fs.mkdir(configDir, { recursive: true });
-
     // 1. Write main credentials file ({tunnelId}.json)
-    await fs.writeFile(credentialsFile, JSON.stringify(credentials, null, 2), 'utf8');
+    await this.writeOwnerOnlyFile(credentialsFile, credentialsJson);
     logger.debug({ credentialsFile }, 'Written credentials file');
 
     // 2. Write backup credentials file (credentials.json)
     const backupCredentialsFile = path.join(configDir, 'credentials.json');
-    await fs.writeFile(backupCredentialsFile, JSON.stringify(credentials, null, 2), 'utf8');
+    await this.writeOwnerOnlyFile(backupCredentialsFile, credentialsJson);
     logger.debug({ backupCredentialsFile }, 'Written backup credentials file');
 
     // 3. Generate and write config.yml
     const configYaml = this.generateConfigYaml(tunnelId, subdomain);
     const configFile = path.join(configDir, 'config.yml');
-    await fs.writeFile(configFile, configYaml, 'utf8');
+    await this.writeOwnerOnlyFile(configFile, configYaml);
     logger.debug({ configFile }, 'Written config file');
 
     logger.info({ tunnelId, configDir }, 'Local files generated successfully');
   }
 
+  private async ensureSecureConfigDirectory(configDir: string): Promise<string> {
+    const resolvedConfigDir = path.resolve(configDir);
+    let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+
+    try {
+      await fs.mkdir(resolvedConfigDir, { recursive: true, mode: OWNER_ONLY_DIRECTORY_MODE });
+      handle = await fs.open(
+        resolvedConfigDir,
+        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+      );
+
+      const initialStats = await handle.stat();
+      if (!initialStats.isDirectory()) {
+        throw new UnsafeCloudflaredPathError('Refusing unsafe cloudflared configuration directory');
+      }
+
+      const processUid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+      const processGid = typeof process.getgid === 'function' ? process.getgid() : undefined;
+      if (processUid !== undefined && initialStats.uid !== processUid) {
+        await handle.chown(processUid, processGid ?? initialStats.gid);
+      }
+      await handle.chmod(OWNER_ONLY_DIRECTORY_MODE);
+
+      const securedStats = await handle.stat();
+      const finalStats = await fs.lstat(resolvedConfigDir);
+      const hasExpectedOwner = processUid === undefined || finalStats.uid === processUid;
+      if (
+        finalStats.isSymbolicLink()
+        || !finalStats.isDirectory()
+        || finalStats.dev !== securedStats.dev
+        || finalStats.ino !== securedStats.ino
+        || (finalStats.mode & PERMISSION_MODE_MASK) !== OWNER_ONLY_DIRECTORY_MODE
+        || !hasExpectedOwner
+      ) {
+        throw new UnsafeCloudflaredPathError('Failed to secure cloudflared configuration directory');
+      }
+    } catch (error) {
+      if (error instanceof UnsafeCloudflaredPathError) {
+        throw error;
+      }
+      throw new UnsafeCloudflaredPathError('Unable to secure cloudflared configuration directory');
+    } finally {
+      await handle?.close().catch(() => undefined);
+    }
+
+    return resolvedConfigDir;
+  }
+
+  private async writeOwnerOnlyFile(filePath: string, contents: string): Promise<void> {
+    await this.inspectExistingOwnerOnlyFile(filePath);
+
+    const temporaryFile = path.join(
+      path.dirname(filePath),
+      `.${path.basename(filePath)}.${process.pid}.${randomUUID()}.tmp`
+    );
+    let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+    let temporaryFileExists = false;
+    let preparedStats: Stats | undefined;
+
+    try {
+      handle = await fs.open(
+        temporaryFile,
+        constants.O_WRONLY
+          | constants.O_CREAT
+          | constants.O_EXCL
+          | constants.O_NOFOLLOW,
+        OWNER_ONLY_FILE_MODE
+      );
+      temporaryFileExists = true;
+
+      await handle.writeFile(contents, 'utf8');
+      await handle.chmod(OWNER_ONLY_FILE_MODE);
+      preparedStats = await handle.stat();
+      this.assertOwnerOnlyRegularFile(preparedStats);
+      await handle.close();
+      handle = undefined;
+
+      // Reject a target that became unsafe after the initial inspection.
+      await this.inspectExistingOwnerOnlyFile(filePath);
+      await fs.rename(temporaryFile, filePath);
+      temporaryFileExists = false;
+
+      let finalStats: Stats;
+      try {
+        finalStats = await fs.lstat(filePath);
+      } catch {
+        throw new UnsafeCloudflaredPathError('Unable to verify installed cloudflared file');
+      }
+      this.assertOwnerOnlyRegularFile(finalStats);
+      if (finalStats.dev !== preparedStats.dev || finalStats.ino !== preparedStats.ino) {
+        throw new UnsafeCloudflaredPathError('Failed to atomically install cloudflared file');
+      }
+    } finally {
+      await handle?.close().catch(() => undefined);
+      if (temporaryFileExists) {
+        await fs.unlink(temporaryFile).catch(() => undefined);
+      }
+    }
+  }
+
+  private async inspectExistingOwnerOnlyFile(filePath: string): Promise<Stats | undefined> {
+    try {
+      const stats = await fs.lstat(filePath);
+      this.assertOwnerOnlyRegularFile(stats);
+      return stats;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        return undefined;
+      }
+      if (error instanceof UnsafeCloudflaredPathError) {
+        throw error;
+      }
+      throw new UnsafeCloudflaredPathError('Unable to inspect existing cloudflared file');
+    }
+  }
+
+  private assertOwnerOnlyRegularFile(stats: Stats): void {
+    const processUid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+    const hasExpectedOwner = processUid === undefined || stats.uid === processUid;
+    if (
+      stats.isSymbolicLink()
+      || !stats.isFile()
+      || stats.nlink !== 1
+      || (stats.mode & PERMISSION_MODE_MASK) !== OWNER_ONLY_FILE_MODE
+      || !hasExpectedOwner
+    ) {
+      throw new UnsafeCloudflaredPathError('Refusing unsafe pre-existing cloudflared file');
+    }
+  }
+
+  private async readOwnerOnlyFile(filePath: string): Promise<string> {
+    await this.ensureSecureConfigDirectory(path.dirname(filePath));
+    const expected = await this.inspectExistingOwnerOnlyFile(filePath);
+    const handle = await fs.open(filePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const actual = await handle.stat();
+      this.assertOwnerOnlyRegularFile(actual);
+      if (!expected || expected.dev !== actual.dev || expected.ino !== actual.ino) {
+        throw new UnsafeCloudflaredPathError('Cloudflared file changed during open');
+      }
+      return await handle.readFile('utf8');
+    } finally {
+      await handle.close();
+    }
+  }
+
   private sanitizeConfig<T extends Record<string, unknown>>(config: T): Omit<T, 'credentials'> {
     const { credentials: _credentials, ...safeConfig } = config;
     return safeConfig;
+  }
+
+  private decryptStoredCredentials(storedCredentials: string): TunnelCredentials {
+    const plaintext = CloudflaredCredentialCipher.decrypt(storedCredentials);
+    let credentials: unknown;
+    try {
+      credentials = JSON.parse(plaintext);
+    } catch {
+      throw new Error('Stored cloudflared credentials are invalid');
+    }
+
+    if (
+      !credentials
+      || typeof credentials !== 'object'
+      || typeof (credentials as Partial<TunnelCredentials>).TunnelSecret !== 'string'
+      || !(credentials as Partial<TunnelCredentials>).TunnelSecret
+    ) {
+      throw new Error('Stored cloudflared credentials are invalid');
+    }
+
+    return credentials as TunnelCredentials;
   }
 
   /**
@@ -681,7 +909,7 @@ ingress:
    * @param tunnelId - Tunnel ID
    */
   async cleanupLocalFiles(tunnelId: string): Promise<void> {
-    const configDir = CLOUDFLARED_CONFIG.CONFIG_DIR;
+    const configDir = await this.ensureSecureConfigDirectory(CLOUDFLARED_CONFIG.CONFIG_DIR);
     const filesToDelete = [
       this.getTunnelCredentialsPath(tunnelId),
       path.join(configDir, 'credentials.json'),
@@ -708,10 +936,13 @@ ingress:
   async checkLocalCredentialsFile(tunnelId: string): Promise<boolean> {
     const credentialsFile = this.getTunnelCredentialsPath(tunnelId);
     try {
-      const content = await fs.readFile(credentialsFile, 'utf8');
+      const content = await this.readOwnerOnlyFile(credentialsFile);
       const credentials = JSON.parse(content);
       return !!credentials.TunnelSecret;
     } catch (error) {
+      if (error instanceof UnsafeCloudflaredPathError) {
+        throw error;
+      }
       return false;
     }
   }
@@ -837,20 +1068,14 @@ ingress:
 
       // 2. Check if we have credentials in database
       if (dnsConf.credentials) {
-        try {
-          const credentials = JSON.parse(dnsConf.credentials);
-          if (credentials.TunnelSecret) {
-            return { valid: true, tunnelId };
-          }
-        } catch (error) {
-          // Invalid JSON, continue to check local file
-        }
+        this.decryptStoredCredentials(dnsConf.credentials);
+        return { valid: true, tunnelId };
       }
 
       // 3. Check local credentials file
       const credentialsFile = this.getTunnelCredentialsPath(tunnelId);
       try {
-        const credentialsContent = await fs.readFile(credentialsFile, 'utf8');
+        const credentialsContent = await this.readOwnerOnlyFile(credentialsFile);
         const credentials = JSON.parse(credentialsContent);
 
         // Validate credentials format
