@@ -22,6 +22,18 @@ Start the full development environment (gateway + local database):
 npm run dev
 ```
 
+On the first local start, the startup helper creates `.env` with a unique
+64-character hexadecimal `PETA_POSTGRES_PASSWORD` and a matching
+`DATABASE_URL`. The file is created with owner-only permissions. The tracked
+Compose service requires that password, rejects the former shared development
+password, and publishes PostgreSQL only on `127.0.0.1:5433` by default.
+
+For an existing `.env`, generate a replacement with `openssl rand -hex 32` and
+set the same value in `PETA_POSTGRES_PASSWORD` and the `DATABASE_URL` password
+component. Existing PostgreSQL volumes retain their initialized password;
+rotate it in PostgreSQL or back up and recreate disposable local data before
+switching the two environment values.
+
 `.env.example` defaults `PETA_AUTH_AUTOSTART=false`, so local setup does not
 start Auth until its separate runtime secrets have been provisioned.
 
@@ -67,7 +79,7 @@ The script will:
 
 1. Validate your Docker environment.
 2. Generate deployment secrets such as `JWT_SECRET` and a database password; Peta Auth runtime secrets are provisioned separately and are never generated or printed by this script.
-3. Create a `docker-compose.yml` and `.env` file.
+3. Create a private deployment directory and atomically publish `.env` as a current-user-owned `0600` file.
 4. Validate separately provisioned Peta Auth runtime-secret files when Auth is enabled.
 5. Start PostgreSQL, Peta Core, optional Peta Auth, and optional Cloudflared DDNS.
 6. Wait for basic health checks.
@@ -147,6 +159,7 @@ npm install
 
 # 3. Configure environment
 cp .env.example .env
+chmod 600 .env
 # Edit .env and set required values such as DATABASE_URL and JWT_SECRET
 
 # 4. Build
@@ -189,6 +202,9 @@ pm2 start ecosystem.config.js
 ## Configuration
 
 All configuration is set via environment variables (for example in a `.env` file).
+The Node.js launcher creates `.env` with owner-only permissions, repairs an
+owner-controlled file with broader permissions to `0600`, and refuses symbolic
+links, hard links, non-regular files, or files owned by another user.
 
 ### Key Environment Variables
 
@@ -294,9 +310,10 @@ When `peta-core` runs with `PETA_CORE_IN_DOCKER=true`, non-`docker` `CustomStdio
 ### PostgreSQL
 
 - Container name: `peta-core-postgres`
-- Port: `5432`
+- Host endpoint: `127.0.0.1:5433` (container port `5432`)
 - Database name: `peta_mcp_gateway`
-- User/password: `peta` / `peta123` (⚠️ change these in production)
+- User: `peta`
+- Password: generated per local `.env`; no tracked default is accepted
 
 ### Cloudflared DDNS (optional)
 
