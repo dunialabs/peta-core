@@ -1131,7 +1131,7 @@ export class ServerManager {
           break;
       }
 
-      const { launchConfig: resolvedLaunchConfig, runnerMetadata } =
+      const { launchConfig: resolvedLaunchConfig, runnerMetadata, runnerEnvironment } =
         customStdioRunnerService.resolveLaunchPlan(serverEntity, launchConfig);
       if (runnerMetadata) {
         this.logger.info(
@@ -1176,7 +1176,7 @@ export class ServerManager {
       let { transport: rawTransport, transportType } =
         await DownstreamTransportFactory.create(resolvedLaunchConfig);
       const runnerExecutionTrace = runnerMetadata
-        ? customStdioRunnerService.attachExecutionTrace(rawTransport)
+        ? customStdioRunnerService.attachExecutionTrace(rawTransport, runnerEnvironment)
         : undefined;
 
       // 5. Create MCP client
