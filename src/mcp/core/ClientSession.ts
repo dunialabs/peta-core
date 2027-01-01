@@ -2,6 +2,7 @@ import { ClientSessionStatus, MCPEventLogType, DangerLevel, ServerStatus } from 
 import { Permissions } from '../types/mcp.js';
 import { Implementation } from '@modelcontextprotocol/sdk/types.js';
 import { ServerContext } from './ServerContext.js';
+import { findResourceName } from './resourceCatalog.js';
 import { AuthContext, DisconnectReason } from '../../types/auth.types.js';
 import { ListToolsResult, ListResourcesResult, ListPromptsResult, Tool, Resource, Prompt, ServerCapabilities, ToolListChangedNotification, ToolListChangedNotificationSchema, ClientCapabilities, ResourceUpdatedNotification, ResourceTemplate, ListResourceTemplatesResult } from "@modelcontextprotocol/sdk/types.js";
 import { ServerManager } from './ServerManager.js';
@@ -365,10 +366,10 @@ export class ClientSession {
     
     if (serverContext.serverEntity.allowUserInput) {
       if (serverContext.userId !== this.userId) return false;
-    } else {
-      const serverPerms = this.permissions[serverContext.serverID];
-      if (serverPerms?.tools?.[toolName]?.enabled === false) return false;
+      const tools = serverContext.tools?.tools ?? serverContext.cachedTools?.tools;
+      if (!tools?.some((tool: Tool) => tool.name === toolName)) return false;
     }
+    if (this.permissions[serverContext.serverID]?.tools?.[toolName]?.enabled === false) return false;
     
     const userPreferencesEnabled = this.userPreferences[serverContext.serverID]?.tools?.[toolName]?.enabled ?? true;
     return userPreferencesEnabled;
@@ -381,18 +382,21 @@ export class ClientSession {
     const serverContext = this.canAccessServerCapabilities(serverID, 'resource', resourceName);
     if (!serverContext) return false;
     
-    return this.canAccessResourceByServerContext(serverContext, resourceName);
+    const name = findResourceName(serverContext, resourceName);
+    if (serverContext.serverEntity.allowUserInput && name === undefined) {
+      const knownName = serverContext.resources?.resources.some((item) => item.name === resourceName)
+        || serverContext.resourceTemplates?.resourceTemplates.some((item) => item.name === resourceName);
+      if (!knownName) return false;
+    }
+    return this.canAccessResourceByServerContext(serverContext, resourceName)
+      && (name === undefined || this.canAccessResourceByServerContext(serverContext, name));
   }
 
   private canAccessResourceByServerContext(serverContext: ServerContext, resourceName: string): boolean {
     if (serverContext.capabilitiesConfig.resources?.[resourceName]?.enabled === false) return false;
     
-    if (serverContext.serverEntity.allowUserInput) {
-      if (serverContext.userId !== this.userId) return false;
-    } else {
-      const serverPerms = this.permissions[serverContext.serverID];
-      if (serverPerms?.resources?.[resourceName]?.enabled === false) return false;
-    }
+    if (serverContext.serverEntity.allowUserInput && serverContext.userId !== this.userId) return false;
+    if (this.permissions[serverContext.serverID]?.resources?.[resourceName]?.enabled === false) return false;
     
     const userPreferencesEnabled = this.userPreferences[serverContext.serverID]?.resources?.[resourceName]?.enabled ?? true;
     return userPreferencesEnabled;
@@ -413,10 +417,10 @@ export class ClientSession {
 
     if (serverContext.serverEntity.allowUserInput) {
       if (serverContext.userId !== this.userId) return false;
-    } else {
-      const serverPerms = this.permissions[serverContext.serverID];
-      if (serverPerms?.prompts?.[promptName]?.enabled === false) return false;
+      const prompts = serverContext.prompts?.prompts ?? serverContext.cachedPrompts?.prompts;
+      if (!prompts?.some((prompt: Prompt) => prompt.name === promptName)) return false;
     }
+    if (this.permissions[serverContext.serverID]?.prompts?.[promptName]?.enabled === false) return false;
 
     const userPreferencesEnabled = this.userPreferences[serverContext.serverID]?.prompts?.[promptName]?.enabled ?? true;
     return userPreferencesEnabled;
@@ -433,6 +437,7 @@ export class ClientSession {
     let availableServers: ServerContext[] = [];
     const servers = ServerManager.instance.getAvailableServers();
     for (const server of servers) {
+      if (server.serverEntity.allowUserInput && server.userId !== this.userId) continue;
       if (this.canAccessServer(server.serverID)) {
         availableServers.push(server);
       }
@@ -817,20 +822,8 @@ export class ClientSession {
     let match: { serverID: string; originalName: string } | null = null;
 
     for (const serverContext of this.getAvailableServers()) {
-      let resourcesData: Resource[] | undefined;
-
-      if (serverContext.resources?.resources) {
-        resourcesData = serverContext.resources.resources;
-      } else if (serverContext.cachedResources?.resources) {
-        resourcesData = serverContext.cachedResources.resources;
-      }
-
-      if (!resourcesData) {
-        continue;
-      }
-
-      const resource = resourcesData.find((candidate: Resource) => candidate.uri === uri);
-      if (!resource || !this.canAccessResourceByServerContext(serverContext, resource.name)) {
+      const name = findResourceName(serverContext, uri);
+      if (!name || !this.canAccessResourceByServerContext(serverContext, name)) {
         continue;
       }
 
@@ -841,7 +834,7 @@ export class ClientSession {
 
       match = {
         serverID: serverContext.serverID,
-        originalName: resource.uri,
+        originalName: uri,
       };
     }
 

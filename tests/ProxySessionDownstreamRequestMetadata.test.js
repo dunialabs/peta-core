@@ -270,6 +270,49 @@ describe('ProxySession downstream request metadata', () => {
     expect(request.params._meta).toEqual({ clientTag: 'keep-me', progressToken: 'client-progress-1' });
   });
 
+  test('rejects a temporary tool removed by the refreshed downstream catalog', async () => {
+    const connection = {
+      callTool: jest.fn(async () => ({ content: [], isError: false })),
+    };
+    const serverContext = {
+      connection,
+      capabilitiesConfig: {},
+      serverEntity: { serverId: 'server-1', allowUserInput: true },
+      getDangerLevel: jest.fn(() => undefined),
+      clearTimeout: jest.fn(),
+      recordTimeout: jest.fn(async () => false),
+    };
+    const clientSession = createClientSession({
+      canUseTool: jest.fn()
+        .mockReturnValueOnce(true)
+        .mockReturnValueOnce(false),
+    });
+    const proxySession = createProxySession(clientSession);
+    getServerContext.mockReturnValue(serverContext);
+
+    await expect(proxySession.handleToolCall({
+      method: 'tools/call',
+      params: { name: 'stale-tool', arguments: {} },
+    }, createExtra())).rejects.toThrow('not found after server refresh');
+
+    expect(ensureServerAvailable).toHaveBeenCalledWith('server-1', 'user-1');
+    expect(clientSession.canUseTool).toHaveBeenCalledTimes(2);
+    expect(connection.callTool).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['handleResourceRead', 'canAccessResource', { uri: 'gateway://resource' }],
+    ['handlePromptGet', 'canUsePrompt', { name: 'gateway://prompt' }],
+    ['handleComplete', 'canUsePrompt', { ref: { type: 'ref/prompt', name: 'gateway://prompt' } }],
+  ])('rechecks temporary %s permissions after wake', async (handler, check, params) => {
+    const allowed = jest.fn().mockReturnValueOnce(true).mockReturnValueOnce(false);
+    const proxySession = createProxySession(createClientSession({ [check]: allowed }));
+    getServerContext.mockReturnValue({ serverEntity: { allowUserInput: true } });
+    await expect(proxySession[handler]({ params }, createExtra())).rejects.toThrow('Permission denied');
+    expect(ensureServerAvailable).toHaveBeenCalledWith('server-1', 'user-1');
+    expect(allowed).toHaveBeenCalledTimes(2);
+  });
+
   test('resource reads rewrite progressToken to proxyRequestId while preserving other _meta fields', async () => {
     const connection = {
       readResource: jest.fn(async () => ({

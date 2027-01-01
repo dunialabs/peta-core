@@ -206,7 +206,9 @@ export class CapabilitiesService {
           if (typeof toolPerms.enabled === 'boolean') {
             tool.enabled = toolPerms.enabled;
           }
-          tool.dangerLevel = resolveEffectiveDangerLevel(tool.dangerLevel, toolPerms.dangerLevel);
+          if (toolPerms.dangerLevel !== undefined) {
+            tool.dangerLevel = resolveEffectiveDangerLevel(tool.dangerLevel, toolPerms.dangerLevel);
+          }
         }
       }
 

@@ -9,6 +9,8 @@ const findByServerId = jest.fn();
 const updateServer = jest.fn(async (serverId, data) => ({ serverId, ...data }));
 const updateCapabilities = jest.fn(async () => {});
 const findAllServers = jest.fn().mockResolvedValue([]);
+const findUserById = jest.fn();
+const updateUserPreferences = jest.fn(async () => {});
 const transportFactoryCreate = jest.fn();
 const modernConnect = jest.fn();
 const loggerError = jest.fn();
@@ -53,8 +55,9 @@ jest.unstable_mockModule('../dist/repositories/ServerRepository.js', () => ({
 
 jest.unstable_mockModule('../dist/repositories/UserRepository.js', () => ({
   UserRepository: {
-    findById: jest.fn(),
+    findById: findUserById,
     updateLaunchConfigs: jest.fn(),
+    updateUserPreferences,
   },
 }));
 
@@ -178,6 +181,8 @@ describe('ServerManager downstream protocol selection', () => {
     findAllServers.mockReset().mockResolvedValue([]);
     updateServer.mockClear();
     updateCapabilities.mockClear();
+    findUserById.mockReset();
+    updateUserPreferences.mockClear();
     loggerError.mockClear();
     transportFactoryCreate.mockReset();
     modernConnect.mockReset();
@@ -216,6 +221,65 @@ describe('ServerManager downstream protocol selection', () => {
       server.serverId,
       JSON.stringify({ tools: {}, resources: {}, prompts: {} }),
     );
+  });
+
+  test('stores temporary discovery only in the matching user preferences', async () => {
+    const server = makeServer({
+      serverId: 'temporary-capabilities',
+      allowUserInput: true,
+    });
+    const context = manager.initializeTemporaryServerContext(
+      server,
+      'user-1',
+      'user-token',
+    );
+    context.connection = {
+      getServerCapabilities: () => ({ tools: {} }),
+      setNotificationHandler: jest.fn(),
+      listTools: jest.fn(async () => ({
+        tools: [{ name: 'user-tool', inputSchema: {} }],
+      })),
+    };
+    findUserById.mockResolvedValue({ userPreferences: '{}' });
+
+    await updateServerCapabilities.call(manager, context);
+
+    expect(updateCapabilities).not.toHaveBeenCalled();
+    expect(updateUserPreferences).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({
+        [server.serverId]: expect.objectContaining({
+          tools: expect.objectContaining({
+            'user-tool': expect.objectContaining({ enabled: true }),
+          }),
+        }),
+      }),
+    );
+  });
+
+  test('discards stale temporary discovery on failed wake and preserves preferences across reconnect', async () => {
+    const server = makeServer({ allowUserInput: true });
+    const context = manager.initializeTemporaryServerContext(server, 'user-1', 'user-token');
+    context.tools = { tools: [{ name: 'old' }] };
+    context.resources = { resources: [{ name: 'old' }] };
+    context.resourceTemplates = { resourceTemplates: [{ name: 'old' }] };
+    context.prompts = { prompts: [{ name: 'old' }] };
+    const saved = { [server.serverId]: { enabled: true, tools: { old: { enabled: false } } } };
+    findUserById.mockResolvedValue({ userPreferences: JSON.stringify(saved) });
+    context.connection = {
+      getServerCapabilities: () => ({ tools: {} }),
+      listTools: jest.fn().mockRejectedValueOnce(new Error('discovery failed'))
+        .mockResolvedValueOnce({ tools: [{ name: 'old', inputSchema: {} }] }),
+    };
+    await updateServerCapabilities.call(manager, context);
+    expect(context.tools).toBeUndefined();
+    expect(context.resources).toBeUndefined();
+    expect(context.resourceTemplates).toBeUndefined();
+    expect(context.prompts).toBeUndefined();
+    await updateServerCapabilities.call(manager, context);
+    expect(context.tools.tools[0].name).toBe('old');
+    expect(updateUserPreferences).not.toHaveBeenCalled();
+    expect(updateCapabilities).not.toHaveBeenCalled();
   });
 
   test.each(['/sse', '/events'])('uses modern HTTP downstream client for an explicit modern endpoint at %s', async (path) => {

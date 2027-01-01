@@ -130,4 +130,56 @@ describe('ClientSession authorization', () => {
     expect(session.canUseTool('server-1', 'tool')).toBe(false);
     expect(session.listTools().tools).toHaveLength(0);
   });
+
+  test('denies temporary capabilities absent from the user-scoped live catalog', () => {
+    const session = createSession();
+    const context = createContext();
+    context.userId = 'user-1';
+    context.serverEntity.allowUserInput = true;
+    context.resourceTemplates = {
+      resourceTemplates: [{ name: 'template', uriTemplate: 'resource://one/{id}' }],
+    };
+    serverManager.getServerContext.mockReturnValue(context);
+    serverManager.getAvailableServers.mockReturnValue([context]);
+
+    expect(session.canUseTool('server-1', 'tool')).toBe(true);
+    expect(session.canUseTool('server-1', 'unlisted-tool')).toBe(false);
+    expect(session.canAccessResource('server-1', 'resource://one')).toBe(true);
+    expect(session.canAccessResource('server-1', 'resource://missing')).toBe(false);
+    expect(session.canAccessResource('server-1', 'resource://one/{id}')).toBe(true);
+    expect(session.canAccessResource('server-1', 'resource://one/42')).toBe(true);
+    expect(session.canAccessResource('server-1', 'resource://one/42/extra')).toBe(false);
+    expect(session.resolveResourceUri('resource://one/42')).toEqual({
+      serverID: 'server-1', originalName: 'resource://one/42',
+    });
+    expect(session.canUsePrompt('server-1', 'prompt')).toBe(true);
+    expect(session.canUsePrompt('server-1', 'unlisted-prompt')).toBe(false);
+    const other = { ...context, userId: 'user-2' };
+    serverManager.getAvailableServers.mockReturnValue([context, other]);
+    expect(session.getAvailableServers()).toEqual([context]);
+  });
+
+  test.each(['server', 'admin', 'user'])('respects %s denials by temporary catalog name', (layer) => {
+    const session = createSession();
+    const context = serverManager.getServerContext();
+    context.userId = 'user-1';
+    context.serverEntity.allowUserInput = true;
+    context.resourceTemplates = {
+      resourceTemplates: [{ name: 'template', uriTemplate: 'resource://one/{id}' }],
+    };
+    const denied = {
+      enabled: true,
+      tools: { tool: { enabled: false } },
+      prompts: { prompt: { enabled: false } },
+      resources: { template: { enabled: false }, resource: { enabled: false } },
+    };
+    if (layer === 'server') context.capabilitiesConfig = denied;
+    if (layer === 'admin') session.permissions['server-1'] = denied;
+    if (layer === 'user') session.userPreferences['server-1'] = denied;
+    expect(session.canAccessResource('server-1', 'resource://one/42')).toBe(false);
+    expect(session.canAccessResource('server-1', 'resource://one')).toBe(false);
+    expect(session.canUseTool('server-1', 'tool')).toBe(false);
+    expect(session.canUsePrompt('server-1', 'prompt')).toBe(false);
+    expect(session.listResourceTemplates().resourceTemplates).toEqual([]);
+  });
 });

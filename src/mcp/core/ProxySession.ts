@@ -649,10 +649,38 @@ export class ProxySession {
       throw new McpError(ErrorCode.InvalidParams, errorMsg);
     }
 
-    const earlyServerContext = ServerManager.instance.getServerContext(
+    let earlyServerContext = ServerManager.instance.getServerContext(
       result.serverID,
       this.clientSession.userId,
     );
+    if (earlyServerContext?.serverEntity.allowUserInput) {
+      // A sleeping temporary context may hold an older catalog from this user's previous live
+      // connection. Wake it and authorize against the refreshed catalog before cache lookup.
+      await ServerManager.instance.ensureServerAvailable(
+        result.serverID,
+        this.clientSession.userId,
+      );
+      earlyServerContext = ServerManager.instance.getServerContext(
+        result.serverID,
+        this.clientSession.userId,
+      );
+
+      if (!earlyServerContext || !this.clientSession.canUseTool(result.serverID, result.originalName)) {
+        const errorMsg = `Tool ${request.params.name} not found after server refresh`;
+        await this.sessionLogger.logClientRequest({
+          action: MCPEventLogType.RequestTool,
+          serverId: result.serverID,
+          upstreamRequestId: String(originalRequestId),
+          uniformRequestId,
+          requestParams: request.params,
+          error: `Error: ErrorRouting: ${errorMsg}`,
+          duration: Date.now() - startTime,
+          statusCode: 404,
+        });
+        throw new McpError(ErrorCode.MethodNotFound, errorMsg);
+      }
+    }
+
     if (earlyServerContext) {
       const cacheService = ResultCacheService.instance;
       if (cacheService.enabled) {
@@ -1687,9 +1715,15 @@ export class ProxySession {
     return allResourceTemplates;
   }
 
-  /**
-   * Handle resources/read request - route to correct server
-   */
+  private async authorizeCatalogRequest(serverId: string, allowed: () => boolean): Promise<boolean> {
+    if (!allowed()) return false;
+    const manager = ServerManager.instance;
+    const context = manager.getServerContext(serverId, this.clientSession.userId);
+    if (!context?.serverEntity?.allowUserInput) return true;
+    await manager.ensureServerAvailable(serverId, this.clientSession.userId);
+    return allowed();
+  }
+
   private async handleResourceRead(
     request: ReadResourceRequest,
     extra: RequestHandlerExtra<any, any>,
@@ -1725,7 +1759,8 @@ export class ProxySession {
     }
 
     // Permission check
-    if (!this.clientSession.canAccessResource(result.serverID, result.originalName)) {
+    if (!await this.authorizeCatalogRequest(result.serverID, () =>
+      this.clientSession.canAccessResource(result.serverID, result.originalName))) {
       const errorTime = Date.now();
       const errorMsg = `Permission denied for resource: ${resourceUri}`;
 
@@ -1996,7 +2031,8 @@ export class ProxySession {
     }
 
     // Permission check
-    if (!this.clientSession.canAccessResource(result.serverID, result.originalName)) {
+    if (!await this.authorizeCatalogRequest(result.serverID, () =>
+      this.clientSession.canAccessResource(result.serverID, result.originalName))) {
       const errorTime = Date.now();
       const errorMsg = `Permission denied for resource: ${resourceUri}`;
 
@@ -2193,7 +2229,8 @@ export class ProxySession {
     }
 
     // Permission check
-    if (!this.clientSession.canUsePrompt(parseResult.serverID, parseResult.originalName)) {
+    if (!await this.authorizeCatalogRequest(parseResult.serverID, () =>
+      this.clientSession.canUsePrompt(parseResult.serverID, parseResult.originalName))) {
       this.sessionLogger.logClientRequest({
         action: MCPEventLogType.RequestPrompt,
         upstreamRequestId: String(extra.requestId),
@@ -2469,9 +2506,9 @@ export class ProxySession {
       );
     }
 
-    const authorized = request.params.ref.type === 'ref/prompt'
+    const authorized = await this.authorizeCatalogRequest(result.serverID, () => request.params.ref.type === 'ref/prompt'
       ? this.clientSession.canUsePrompt(result.serverID, result.originalName)
-      : this.clientSession.canAccessResource(result.serverID, result.originalName);
+      : this.clientSession.canAccessResource(result.serverID, result.originalName));
     if (!authorized) {
       throw new McpError(ErrorCode.InvalidRequest, 'Permission denied for completion reference');
     }

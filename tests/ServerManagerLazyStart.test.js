@@ -295,6 +295,20 @@ describe('ServerManager lazy start lifecycle', () => {
     expect(manager.getTemporaryServer(server.serverId, 'user-1')).toBe(context);
   });
 
+  test('connects a new temporary context before exposing its user-scoped catalog', async () => {
+    const server = makeServer({
+      serverId: 'new-temporary',
+      allowUserInput: true,
+      cachedTools: JSON.stringify({ tools: [{ name: 'other-user-tool', inputSchema: {} }] }),
+    });
+
+    const context = await manager.createTemporaryServer('user-1', server, 'user-token', true);
+
+    expect(context.status).toBe(ServerStatus.Online);
+    expect(context.cachedTools).toBeUndefined();
+    expect(transportFactoryCreate).toHaveBeenCalledTimes(1);
+  });
+
   test('keeps lazy servers retryable after startup failure', async () => {
     const server = makeServer({ serverId: 'lazy-retryable' });
     findByServerId.mockResolvedValue(server);
