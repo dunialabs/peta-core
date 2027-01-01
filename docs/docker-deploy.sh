@@ -317,13 +317,14 @@ EOF
     image: cloudflare/cloudflared:latest
     container_name: \${CLOUDFLARED_CONTAINER_NAME}
     restart: "no"
+    user: root  # Required to read root-owned 0600 tunnel credentials
     command: tunnel --no-autoupdate run
     environment:
       - TUNNEL_TOKEN=\${CLOUDFLARE_TUNNEL_TOKEN:-}
     networks:
       - peta-network
     volumes:
-      - ./cloudflared:/etc/cloudflared
+      - ./cloudflared:/etc/cloudflared:ro
 
 volumes:
   ${VOLUME_NAME}:
@@ -447,7 +448,7 @@ EOF
     
     # Create cloudflared directory
     log_step "Creating Cloudflared configuration directory"
-    mkdir -p cloudflared
+    mkdir -p -m 0700 -- cloudflared
     log_success "Cloudflared configuration directory created"
 
     if [ "$PETA_AUTH_AUTOSTART" != "false" ]; then

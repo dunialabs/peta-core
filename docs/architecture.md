@@ -69,6 +69,8 @@ A simplified structure of this repository:
 
 See the `docs/` directory for API references and deployment guides. Architecture notes live in `../CLAUDE.md` and the `overview.png` diagram (there is no `docs/architecture/` directory in this repository).
 
+Core writes Cloudflared configuration atomically into a private directory. Host installations reconcile the tunnel service with Compose. Containerized Core checks the sibling's root user and read-only configuration mount through Docker before starting or restarting it. A running, correctly configured sibling stays online during Core startup. See the [Cloudflared upgrade steps](DOCKER_DEPLOYMENT.md#configuration-directory).
+
 ### Data Flow Description
 
 #### 1. Legacy Forward Request Flow (Client → Downstream)

@@ -128,8 +128,10 @@ chmod +x docker-deploy.sh
 #### 1. Create Deployment Directory
 
 ```bash
-mkdir peta-core-deployment
+umask 077
+mkdir -m 0700 peta-core-deployment
 cd peta-core-deployment
+mkdir -m 0700 cloudflared
 ```
 
 #### 2. Create docker-compose.yml File
@@ -226,13 +228,14 @@ services:
     image: cloudflare/cloudflared:latest
     container_name: ${CLOUDFLARED_CONTAINER_NAME}
     restart: "no"
+    user: root  # Required to read root-owned 0600 tunnel credentials
     command: tunnel --no-autoupdate run
     environment:
       - TUNNEL_TOKEN=${CLOUDFLARE_TUNNEL_TOKEN:-}
     networks:
       - peta-network
     volumes:
-      - ./cloudflared:/etc/cloudflared
+      - ./cloudflared:/etc/cloudflared:ro
 
 volumes:
   postgres_peta_core:
@@ -573,7 +576,16 @@ curl -X POST http://localhost:3002/admin \
 
 ### Configuration Directory
 
-Cloudflared configuration files are stored in the `./cloudflared` directory, which is mounted to the container's `/etc/cloudflared`. Configuration is automatically generated and managed through the API.
+Cloudflared configuration files are stored in the `./cloudflared` directory, which is mounted to the container's `/etc/cloudflared`. The deployment directory and helper are created under `umask 077`, `./cloudflared` is mode `0700`, and Peta Core atomically writes process-owned regular files with mode `0600`. Cloudflared runs as root so it can read those owner-only files. Configuration is automatically generated and managed through the API.
+
+Peta Core refuses to replace symbolic links, hard links, permissive files, or files owned by another account. To upgrade an existing installation, run these steps from the deployment directory.
+
+1. Stop Peta Core and Cloudflared. Make `./cloudflared` and its files owned by the account that runs Peta Core (UID 0 in the generated Docker setup). Set the directory to `0700` and each regular file to `0600`.
+2. In your existing Compose file, set `user: root` and mount `./cloudflared:/etc/cloudflared:ro` on the **cloudflared** service. Keep the Peta Core mount writable.
+3. Run `docker compose create --force-recreate cloudflared` to apply the new user and mount to the stopped container. A restart reuses the old container configuration.
+4. Start Peta Core and check the tunnel status through the Admin API. Peta Core starts the tunnel when a configuration exists.
+
+When Core runs inside Docker it checks the sibling container's user and read-only configuration mount before starting or restarting it. Recreate an outdated or missing container on the host using step 3. Host-run Core uses Compose directly to apply configuration changes on startup and recreate Cloudflared on an explicit restart.
 
 ## ❓ FAQ
 

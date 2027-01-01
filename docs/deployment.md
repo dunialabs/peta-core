@@ -320,6 +320,10 @@ When `peta-core` runs with `PETA_CORE_IN_DOCKER=true`, non-`docker` `CustomStdio
 - Container name: `peta-core-cloudflared`
 - Configuration directory: `./cloudflared`
 
+The Docker deployment helper uses `umask 077` and creates `./cloudflared` with mode `0700`. Peta Core takes ownership of that directory and atomically writes its credential and configuration files with mode `0600`; symbolic links, hard links, permissive files, and files owned by another account are rejected instead of overwritten. The Cloudflared container runs as root so it can read the owner-only files through the shared bind mount.
+
+For existing deployments, stop the services, update file ownership and permissions, then recreate the Cloudflared container with the new user and read-only mount before starting Peta Core. Follow the [Cloudflared upgrade steps](DOCKER_DEPLOYMENT.md#configuration-directory).
+
 These values come from the default Docker compose files and can be adjusted to match your environment.
 
 ---
