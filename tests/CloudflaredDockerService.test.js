@@ -15,8 +15,8 @@ jest.unstable_mockModule('../dist/logger/index.js', () => ({
 const { CloudflaredDockerService } = await import('../dist/services/CloudflaredDockerService.js');
 const service = CloudflaredDockerService.getInstance();
 
-function inspect(user, writable) {
-  const stdout = JSON.stringify([user, [{ Destination: '/etc/cloudflared', RW: writable }]]);
+function inspect(user, writable, running = false) {
+  const stdout = JSON.stringify([running, user, [{ Destination: '/etc/cloudflared', RW: writable }]]);
   docker.mockImplementation((_, args, options, done) => done(null, { stdout }));
 }
 
@@ -40,6 +40,12 @@ test('uses the verified sibling without requiring Compose in the image', async (
   await service.startContainer();
   await service.restartContainer();
   expect(docker.mock.calls.map(call => call[1][0])).toEqual(['inspect', 'start', 'inspect', 'restart']);
+});
+
+test('checks a running sibling without restarting it on startup', async () => {
+  inspect('0:0', false, true);
+  await service.startContainer();
+  expect(docker.mock.calls.map(call => call[1][0])).toEqual(['inspect']);
 });
 
 test('reconciles host Compose configuration and recreates on explicit restart', async () => {
