@@ -31,6 +31,7 @@ import type { CacheScopeContext } from '../core/cache/types.js';
 import { SessionStore } from '../core/SessionStore.js';
 import { getPublicUrl } from '../../utils/urlUtils.js';
 import { maskToken } from '../../utils/tokenMask.js';
+import { truncateResponseResult } from '../../utils/truncateResponse.js';
 import { ModernErrorCodes, ModernMcpError, modernErrorResponse } from './ModernMcpErrors.js';
 import { modernSubscriptionBus, type ModernSubscriptionEvent } from './ModernSubscriptionBus.js';
 import type {
@@ -55,6 +56,7 @@ type ModernResourceSubscription = { serverId: string; resourceUri: string; reque
 const MODERN_META_VERSION_KEY = 'io.modelcontextprotocol/protocolVersion';
 const MODERN_META_CLIENT_INFO_KEY = 'io.modelcontextprotocol/clientInfo';
 const MODERN_META_CLIENT_CAPABILITIES_KEY = 'io.modelcontextprotocol/clientCapabilities';
+const MAX_AUDIT_RESPONSE_CHARS = 64 * 1024;
 const MODERN_SUBSCRIPTION_METHODS = [
   'notifications/tools/list_changed',
   'notifications/resources/list_changed',
@@ -1399,7 +1401,7 @@ export class ModernMcpController {
           mrtrResultCount: 0,
         },
       }),
-      responseResult: responseResult === undefined ? undefined : JSON.stringify(responseResult),
+      responseResult: responseResult === undefined ? undefined : truncateResponseResult(responseResult, MAX_AUDIT_RESPONSE_CHARS),
       error,
       duration: Date.now() - started,
       statusCode,

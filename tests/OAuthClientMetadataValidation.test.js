@@ -56,6 +56,23 @@ describe('OAuthClientMetadataValidation', () => {
     expect(result.error).toBe('invalid_redirect_uri');
   });
 
+  test('rejects fetched metadata with oversized persistent fields', () => {
+    const fetcher = new ClientMetadataFetcher();
+    const tooManyRedirects = fetcher.validateMetadata({
+      ...validMetadata,
+      redirect_uris: Array.from({ length: 11 }, (_, index) => `https://client.example/callback/${index}`),
+    });
+    const overlongName = fetcher.validateMetadata({
+      ...validMetadata,
+      client_name: 'a'.repeat(256),
+    });
+
+    expect(tooManyRedirects.valid).toBe(false);
+    expect(tooManyRedirects.errorDescription).toContain('redirect_uris must contain at most 10 entries');
+    expect(overlongName.valid).toBe(false);
+    expect(overlongName.errorDescription).toContain('client_name must be at most 255 characters');
+  });
+
   test('rejects fetched metadata whose client_id does not match the document URL', async () => {
     const fetcher = new ClientMetadataFetcher();
     fetcher.validatePublicNetworkTarget = jest.fn(async () => ({ valid: true, addresses: ['203.0.113.10'] }));

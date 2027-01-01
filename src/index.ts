@@ -20,6 +20,7 @@ import { EventCleanupService } from './mcp/core/EventCleanupService.js';
 import { prisma } from './config/prisma.js';
 import * as urlUtils from './utils/urlUtils.js';
 import { OAuthRouter } from './oauth/OAuthRouter.js';
+import { OAUTH_CLIENT_REGISTRATION_LIMITS } from './oauth/types/oauth.types.js';
 import { MCPRouter } from './mcp/MCPRouter.js';
 import { SocketService } from './socket/SocketService.js';
 import { socketNotifier } from './socket/SocketNotifier.js';
@@ -445,6 +446,14 @@ export async function startApplication() {
       next();
     });
 
+    // Dynamic registration persists request metadata, so parse it under a narrow endpoint limit.
+    // These parsers run before the larger global parsers and mark matching bodies as consumed.
+    app.use(
+      '/register',
+      express.json({ limit: OAUTH_CLIENT_REGISTRATION_LIMITS.REQUEST_BODY_BYTES }),
+      express.urlencoded({ extended: true, limit: OAUTH_CLIENT_REGISTRATION_LIMITS.REQUEST_BODY_BYTES }),
+    );
+
     // Body parser middleware - must be before middleware that needs to access req.body
     // Increased limit for Skills ZIP file uploads (max 10MB + JSON overhead)
     app.use(express.json({ limit: '15mb' }));
@@ -609,6 +618,15 @@ export async function startApplication() {
       }
     });
 
+    // Encrypt or rotate stored Cloudflared credentials before accepting requests.
+    const cloudflaredService = CloudflaredService.getInstance();
+    try {
+      await cloudflaredService.migrateStoredCredentials();
+    } catch (error) {
+      appLogger.fatal({ error }, 'Failed to encrypt stored cloudflared credentials');
+      throw error;
+    }
+
     // Start server - supports HTTPS first, falls back to HTTP on failure
     const port = parseInt(process.env.BACKEND_PORT || '3002');
     const httpsPort = parseInt(process.env.BACKEND_HTTPS_PORT || String(port));
@@ -690,7 +708,6 @@ export async function startApplication() {
     // ==================== Auto-start Cloudflared ====================
     try {
       appLogger.info('Checking cloudflared auto-start...');
-      const cloudflaredService = CloudflaredService.getInstance();
       await cloudflaredService.autoStartIfConfigExists();
     } catch (error) {
       appLogger.error({ error }, 'Failed to auto-start cloudflared (non-fatal, continuing...)');

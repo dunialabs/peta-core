@@ -13,6 +13,18 @@ const updateMock = jest.fn(async ({ data }) => ({
 }));
 const findFirstMock = jest.fn(async () => null);
 const findUniqueMock = jest.fn(async () => null);
+const countMock = jest.fn(async () => 0);
+const executeRawMock = jest.fn(async () => 0);
+const transactionMock = jest.fn(async (callback) => callback({
+  $executeRaw: executeRawMock,
+  oAuthClient: {
+    count: countMock,
+    findUnique: findUniqueMock,
+    create: createMock,
+  },
+}));
+const originalMaxRegisteredClients = process.env.OAUTH_MAX_REGISTERED_CLIENTS;
+const originalMaxRegistrationsPerMinute = process.env.OAUTH_MAX_CLIENT_REGISTRATIONS_PER_MINUTE;
 let fetchedMetadata;
 
 function defaultFetchedMetadata(clientId = 'https://client.example/metadata.json') {
@@ -56,11 +68,12 @@ jest.unstable_mockModule('../dist/config/prisma.js', () => ({
       findFirst: findFirstMock,
       findUnique: findUniqueMock,
       findMany: jest.fn(async () => []),
+      count: countMock,
       create: createMock,
       update: updateMock,
       delete: jest.fn(),
     },
-    $transaction: jest.fn(),
+    $transaction: transactionMock,
     oAuthAuthorizationCode: { deleteMany: jest.fn() },
     oAuthToken: { deleteMany: jest.fn() },
   },
@@ -81,6 +94,8 @@ const { OAuthClientService } = await import('../dist/oauth/services/OAuthClientS
 
 describe('OAuthClientServiceValidation', () => {
   beforeEach(() => {
+    process.env.OAUTH_MAX_REGISTERED_CLIENTS = '1000';
+    process.env.OAUTH_MAX_CLIENT_REGISTRATIONS_PER_MINUTE = '60';
     fetchedMetadata = defaultFetchedMetadata();
     createMock.mockClear();
     updateMock.mockClear();
@@ -88,6 +103,23 @@ describe('OAuthClientServiceValidation', () => {
     findFirstMock.mockResolvedValue(null);
     findUniqueMock.mockReset();
     findUniqueMock.mockResolvedValue(null);
+    countMock.mockReset();
+    countMock.mockResolvedValue(0);
+    executeRawMock.mockClear();
+    transactionMock.mockClear();
+  });
+
+  afterAll(() => {
+    if (originalMaxRegisteredClients === undefined) {
+      delete process.env.OAUTH_MAX_REGISTERED_CLIENTS;
+    } else {
+      process.env.OAUTH_MAX_REGISTERED_CLIENTS = originalMaxRegisteredClients;
+    }
+    if (originalMaxRegistrationsPerMinute === undefined) {
+      delete process.env.OAUTH_MAX_CLIENT_REGISTRATIONS_PER_MINUTE;
+    } else {
+      process.env.OAUTH_MAX_CLIENT_REGISTRATIONS_PER_MINUTE = originalMaxRegistrationsPerMinute;
+    }
   });
 
   test('URL-based registration fetches metadata instead of requiring body redirect_uris', async () => {
@@ -97,6 +129,7 @@ describe('OAuthClientServiceValidation', () => {
     expect(client.client_id).toBe('https://client.example/metadata.json');
     expect(client.redirect_uris).toEqual(['https://client.example/callback']);
     expect(client.scopes).toEqual(['mcp:tools', 'mcp:resources', 'mcp:prompts']);
+    expect(transactionMock).toHaveBeenCalledTimes(1);
     expect(createMock).toHaveBeenCalledTimes(1);
   });
 
@@ -132,6 +165,7 @@ describe('OAuthClientServiceValidation', () => {
     const client = await service.registerClient({ client_id: 'https://client.example/metadata.json' }, undefined, 'https://issuer.example');
 
     expect(client.client_secret).toBeUndefined();
+    expect(transactionMock).not.toHaveBeenCalled();
     expect(createMock).not.toHaveBeenCalled();
   });
 
@@ -142,6 +176,19 @@ describe('OAuthClientServiceValidation', () => {
 
     expect(client.scopes).toEqual(['mcp:tools', 'mcp:resources']);
     expect(updateMock).not.toHaveBeenCalled();
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
+  test('a URL registration completed while waiting for the lock is reused even at capacity', async () => {
+    const existing = existingUrlClient({ clientSecret: 'legacy-secret', scopes: ['mcp:resources'] });
+    executeRawMock.mockImplementationOnce(async () => findUniqueMock.mockResolvedValue(existing));
+    countMock.mockResolvedValue(1000);
+    const client = await new OAuthClientService().registerClient(
+      { client_id: existing.clientId }, undefined, existing.issuer,
+    );
+    expect(client.client_id).toBe(existing.clientId);
+    expect(client.scopes).toEqual(existing.scopes);
+    expect(client).not.toHaveProperty('client_secret');
     expect(createMock).not.toHaveBeenCalled();
   });
 
@@ -176,6 +223,41 @@ describe('OAuthClientServiceValidation', () => {
     expect(createMock).not.toHaveBeenCalled();
   });
 
+  test('traditional registration rejects oversized redirect URI arrays before persistence', async () => {
+    const service = new OAuthClientService();
+
+    await expect(service.registerClient({
+      client_name: 'Oversized Client',
+      redirect_uris: Array.from({ length: 11 }, (_, index) => `https://client.example/callback/${index}`),
+    }, undefined, 'https://issuer.example')).rejects.toThrow('invalid_client_metadata: redirect_uris must contain at most 10 entries');
+    expect(transactionMock).not.toHaveBeenCalled();
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
+  test('registration capacity prevents a new durable client row', async () => {
+    countMock.mockResolvedValueOnce(1_000);
+    const service = new OAuthClientService();
+
+    await expect(service.registerClient({
+      redirect_uris: ['https://client.example/callback'],
+    }, undefined, 'https://issuer.example')).rejects.toThrow('oauth_registration_capacity_exceeded');
+    expect(executeRawMock).toHaveBeenCalledTimes(1);
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
+  test('registration rate cap prevents a new durable client row', async () => {
+    countMock
+      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(60);
+    const service = new OAuthClientService();
+
+    await expect(service.registerClient({
+      redirect_uris: ['https://client.example/callback'],
+    }, undefined, 'https://issuer.example')).rejects.toThrow('oauth_registration_rate_limited');
+    expect(executeRawMock).toHaveBeenCalledTimes(1);
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
   test('traditional registration allows omitted client_name', async () => {
     const service = new OAuthClientService();
     const client = await service.registerClient({
@@ -183,6 +265,7 @@ describe('OAuthClientServiceValidation', () => {
     }, undefined, 'https://issuer.example');
 
     expect(client.client_name).toMatch(/^Client /);
+    expect(transactionMock).toHaveBeenCalledTimes(1);
     expect(createMock).toHaveBeenCalledTimes(1);
   });
 
