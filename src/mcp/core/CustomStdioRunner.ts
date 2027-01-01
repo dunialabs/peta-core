@@ -4,6 +4,17 @@ export const CUSTOM_STDIO_RUNNER_IMAGE = 'petaio/mcp-runner:latest';
 const CUSTOM_STDIO_RUNNER_CACHE_VOLUME = 'peta-mcp-runner-cache:/home/runner/.cache';
 const DEFAULT_STDERR_TAIL_MAX_LENGTH = 4096;
 
+// Read exactly one line without buffering any following MCP messages before exec.
+const RUNNER_ENV_BOOTSTRAP = `
+import json, os, sys
+env = json.loads(open(0, "rb", buffering=0, closefd=False).readline())
+try:
+    os.execvpe(sys.argv[1], sys.argv[1:], {**os.environ, **env})
+except OSError as error:
+    print("Runner command failed:", error.strerror, file=sys.stderr)
+    sys.exit(127 if isinstance(error, FileNotFoundError) else 126)
+`;
+
 const RUNNER_STARTUP_STDERR_KEYWORDS = [
   'cannot connect to the docker daemon',
   'is the docker daemon running',
@@ -36,6 +47,7 @@ export interface CustomStdioRunnerMetadata {
 export interface CustomStdioRunnerLaunchPlan {
   launchConfig: Record<string, any>;
   metadata: CustomStdioRunnerMetadata;
+  runnerEnvironment?: Record<string, string>;
 }
 
 export interface RunnerFailureClassification {
@@ -112,11 +124,15 @@ export function buildCustomStdioRunnerLaunchPlan(
   }
 
   const environmentEntries = toStringEnvEntries(originalLaunchConfig.env);
-  for (const [key] of environmentEntries) {
-    dockerArgs.push('-e', key);
+  dockerArgs.push(runnerImage);
+  if (environmentEntries.length > 0) {
+    if (environmentEntries.some(([key, value]) => /[=\0]/.test(key) || value.includes('\0'))) {
+      throw new Error('Invalid CustomStdio environment entry');
+    }
+    dockerArgs.push('python3', '-I', '-c', RUNNER_ENV_BOOTSTRAP);
   }
 
-  dockerArgs.push(runnerImage, originalCommand, ...originalArgs);
+  dockerArgs.push(originalCommand, ...originalArgs);
 
   const launchConfig: Record<string, any> = {
     ...originalLaunchConfig,
@@ -126,14 +142,11 @@ export function buildCustomStdioRunnerLaunchPlan(
   };
 
   delete launchConfig.cwd;
-  if (environmentEntries.length > 0) {
-    launchConfig.env = Object.fromEntries(environmentEntries);
-  } else {
-    delete launchConfig.env;
-  }
+  delete launchConfig.env;
 
   return {
     launchConfig,
+    runnerEnvironment: environmentEntries.length ? Object.fromEntries(environmentEntries) : undefined,
     metadata: {
       runnerImage,
       originalCommand

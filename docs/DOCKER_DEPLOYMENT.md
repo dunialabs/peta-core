@@ -422,7 +422,7 @@ When `peta-core` runs in Docker (`PETA_CORE_IN_DOCKER=true`):
 docker run -i --rm --init ... petaio/mcp-runner:latest <original-command> <original-args...>
 ```
 
-Configured CustomStdio environment values are supplied through the Docker client process environment and inherited into the runner with `-e NAME`. The values are not included in the `docker run` command arguments.
+When the server has configured environment variables, the runner uses its bundled Python 3 to read one JSON line from stdin and execute the original command with those variables. MCP traffic follows on the same stream. The Docker CLI receives its normal host environment and no configured values in its arguments.
 
 Important boundary for v1:
 

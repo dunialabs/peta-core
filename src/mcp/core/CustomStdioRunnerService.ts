@@ -15,6 +15,7 @@ import {
 export interface CustomStdioLaunchPlan {
   launchConfig: Record<string, any>;
   runnerMetadata?: CustomStdioRunnerMetadata;
+  runnerEnvironment?: Record<string, string>;
 }
 
 export interface RunnerExecutionTrace {
@@ -53,11 +54,12 @@ export class CustomStdioRunnerService {
 
     return {
       launchConfig: runnerLaunchPlan.launchConfig,
+      runnerEnvironment: runnerLaunchPlan.runnerEnvironment,
       runnerMetadata: runnerLaunchPlan.metadata
     };
   }
 
-  attachExecutionTrace(transport: Transport): RunnerExecutionTrace {
+  attachExecutionTrace(transport: Transport, runnerEnvironment?: Record<string, string>): RunnerExecutionTrace {
     const trace: RunnerExecutionTrace = {
       stderrTail: '',
       exitCode: null,
@@ -77,6 +79,12 @@ export class CustomStdioRunnerService {
       stdioTransport.start = async (...args: unknown[]): Promise<void> => {
         await originalStart(...args);
         const childProcess = stdioTransport._process;
+        if (runnerEnvironment) {
+          if (!childProcess?.stdin) {
+            throw new Error('CustomStdio runner stdin unavailable');
+          }
+          childProcess.stdin.write(JSON.stringify(runnerEnvironment) + '\n');
+        }
         if (childProcess && typeof childProcess.once === 'function') {
           childProcess.once('close', (code: number | null, signal: NodeJS.Signals | null) => {
             trace.exitCode = code;

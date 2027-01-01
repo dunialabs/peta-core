@@ -21,9 +21,6 @@ describe('CustomStdioRunner helpers', () => {
     const plan = buildCustomStdioRunnerLaunchPlan({
       command: 'uvx',
       args: ['mcp-server-time', '--local-timezone=Asia/Shanghai'],
-      env: {
-        LOG_LEVEL: 'debug',
-      },
       cwd: '/workspace/project',
     });
 
@@ -42,30 +39,59 @@ describe('CustomStdioRunner helpers', () => {
       'peta-mcp-runner-cache:/home/runner/.cache',
       '-w',
       '/workspace/project',
-      '-e',
-      'LOG_LEVEL',
       CUSTOM_STDIO_RUNNER_IMAGE,
       'uvx',
       'mcp-server-time',
       '--local-timezone=Asia/Shanghai',
     ]);
     expect(plan.launchConfig.cwd).toBeUndefined();
-    expect(plan.launchConfig.env).toEqual({ LOG_LEVEL: 'debug' });
+    expect(plan.launchConfig.env).toBeUndefined();
+    expect(plan.runnerEnvironment).toBeUndefined();
     expect(plan.launchConfig.stderr).toBe('pipe');
   });
 
-  test('keeps custom stdio environment values out of docker arguments', () => {
-    const secretValue = 'sentinel-user-credential';
-    const plan = buildCustomStdioRunnerLaunchPlan({
-      command: 'uvx',
-      env: {
-        API_TOKEN: secretValue,
+  test('sends container settings only on stdin before the first MCP message', async () => {
+    const env = {
+      PATH: '/runner/bin',
+      DOCKER_HOST: 'unix:///runner.sock',
+      API_TOKEN: 'sentinel-user-credential\r\n=x ☃',
+      EMPTY: '',
+    };
+    const plan = buildCustomStdioRunnerLaunchPlan({ command: 'uvx', env });
+    expect(plan.launchConfig.env).toBeUndefined();
+    for (const value of Object.values(env).filter(Boolean)) {
+      expect(plan.launchConfig.args.join('\0')).not.toContain(value);
+    }
+    expect(plan.launchConfig.args.slice(-5)).toEqual(['python3', '-I', '-c', expect.any(String), 'uvx']);
+    const writes = [];
+    const transport = {
+      async start() {
+        this._process = { stdin: { write: data => writes.push(data) } };
       },
-    });
+    };
+    new CustomStdioRunnerService().attachExecutionTrace(transport, plan.runnerEnvironment);
+    await transport.start();
+    transport._process.stdin.write('{"method":"initialize"}\n');
+    expect(writes).toEqual([JSON.stringify(env) + '\n', '{"method":"initialize"}\n']);
+  });
 
-    expect(plan.launchConfig.args).toContain('API_TOKEN');
-    expect(plan.launchConfig.args.join('\0')).not.toContain(secretValue);
-    expect(plan.launchConfig.env).toEqual({ API_TOKEN: secretValue });
+  test('rejects invalid environment entries without disclosing their values', () => {
+    expect(() => buildCustomStdioRunnerLaunchPlan({
+      command: 'uvx', env: { TOKEN: 'secret\0value' },
+    })).toThrow(/^Invalid CustomStdio environment entry$/);
+  });
+
+  test('passes explicit Docker commands through with their own CLI settings', () => {
+    const config = { command: '/usr/bin/docker', env: { DOCKER_HOST: 'unix:///explicit.sock' } };
+    const previous = process.env.PETA_CORE_IN_DOCKER;
+    process.env.PETA_CORE_IN_DOCKER = 'true';
+    try {
+      expect(new CustomStdioRunnerService().resolveLaunchPlan({ category: 5 }, config))
+        .toEqual({ launchConfig: config });
+    } finally {
+      if (previous === undefined) delete process.env.PETA_CORE_IN_DOCKER;
+      else process.env.PETA_CORE_IN_DOCKER = previous;
+    }
   });
 
   test('classifies docker startup and command failures', () => {
