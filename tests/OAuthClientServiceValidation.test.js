@@ -19,6 +19,7 @@ const transactionMock = jest.fn(async (callback) => callback({
   $executeRaw: executeRawMock,
   oAuthClient: {
     count: countMock,
+    findUnique: findUniqueMock,
     create: createMock,
   },
 }));
@@ -175,6 +176,19 @@ describe('OAuthClientServiceValidation', () => {
 
     expect(client.scopes).toEqual(['mcp:tools', 'mcp:resources']);
     expect(updateMock).not.toHaveBeenCalled();
+    expect(createMock).not.toHaveBeenCalled();
+  });
+
+  test('a URL registration completed while waiting for the lock is reused even at capacity', async () => {
+    const existing = existingUrlClient({ clientSecret: 'legacy-secret', scopes: ['mcp:resources'] });
+    executeRawMock.mockImplementationOnce(async () => findUniqueMock.mockResolvedValue(existing));
+    countMock.mockResolvedValue(1000);
+    const client = await new OAuthClientService().registerClient(
+      { client_id: existing.clientId }, undefined, existing.issuer,
+    );
+    expect(client.client_id).toBe(existing.clientId);
+    expect(client.scopes).toEqual(existing.scopes);
+    expect(client).not.toHaveProperty('client_secret');
     expect(createMock).not.toHaveBeenCalled();
   });
 

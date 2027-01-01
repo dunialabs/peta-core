@@ -58,6 +58,27 @@ export class OAuthController {
       .replace(/'/g, '&#39;');
   }
 
+  private sendRegistrationLimit(error: unknown, res: Response, flowId?: string): boolean {
+    if (!(error instanceof Error)) return false;
+    const code = this.colonErrorCode(error);
+    if (code !== OAUTH_CLIENT_REGISTRATION_ERRORS.RATE_LIMIT && code !== OAUTH_CLIENT_REGISTRATION_ERRORS.CAPACITY) {
+      return false;
+    }
+    if (code === OAUTH_CLIENT_REGISTRATION_ERRORS.RATE_LIMIT) {
+      res.setHeader('Retry-After', '60');
+    }
+    const description = this.colonErrorDescription(error);
+    if (flowId) {
+      deskAuthorizationFlowService.failFlow(flowId, 'temporarily_unavailable', description);
+    }
+    res.status(429).json({
+      ...(flowId ? { status: 'failed' } : {}),
+      error: 'temporarily_unavailable',
+      error_description: description,
+    });
+    return true;
+  }
+
   private isClientMetadataError(error: unknown): error is Error {
     return error instanceof Error && (error.message.startsWith('invalid_client_metadata:') || error.message.startsWith('invalid_redirect_uri:'));
   }
@@ -156,22 +177,7 @@ export class OAuthController {
         return;
       }
 
-      if (error instanceof Error && error.message.startsWith(OAUTH_CLIENT_REGISTRATION_ERRORS.RATE_LIMIT)) {
-        res.setHeader('Retry-After', '60');
-        res.status(429).json({
-          error: 'temporarily_unavailable',
-          error_description: 'OAuth client registration rate limit exceeded'
-        });
-        return;
-      }
-
-      if (error instanceof Error && error.message.startsWith(OAUTH_CLIENT_REGISTRATION_ERRORS.CAPACITY)) {
-        res.status(429).json({
-          error: 'temporarily_unavailable',
-          error_description: 'OAuth client registration capacity reached'
-        });
-        return;
-      }
+      if (this.sendRegistrationLimit(error, res)) return;
 
       res.status(500).json({
         error: 'server_error',
@@ -338,6 +344,7 @@ export class OAuthController {
       res.send(html);
     } catch (error) {
       this.logger.error({ error }, 'Show authorize page error');
+      if (this.sendRegistrationLimit(error, res)) return;
       if (this.isClientMetadataError(error)) {
         res.status(400).send(this.clientMetadataErrorDescription(error));
         return;
@@ -404,6 +411,7 @@ export class OAuthController {
     } catch (error) {
       this.logger.error({ error }, 'Authorization error');
       this.addCorsHeaders(res);
+      if (this.sendRegistrationLimit(error, res)) return;
       if (this.isClientMetadataError(error)) {
         res.status(400).json({
           error: this.clientMetadataErrorCode(error),
@@ -462,7 +470,7 @@ export class OAuthController {
       }
 
       if (flow.status !== 'pending') {
-        res.status(400).json({
+        res.status(flow.error === 'temporarily_unavailable' ? 429 : 400).json({
           status: 'failed',
           error: flow.error ?? flow.status,
           error_description: flow.errorDescription ?? 'Authorization flow is not pending',
@@ -500,6 +508,7 @@ export class OAuthController {
     } catch (error) {
       this.logger.error({ error }, 'Desk authorization callback error');
       this.addCorsHeaders(res);
+      if (this.sendRegistrationLimit(error, res, flowId)) return;
       if (flowId) {
         deskAuthorizationFlowService.failFlow(
           flowId,
@@ -550,7 +559,7 @@ export class OAuthController {
       return;
     }
 
-    res.status(400).json({
+    res.status(flow.error === 'temporarily_unavailable' ? 429 : 400).json({
       status: 'failed',
       error: flow.error ?? flow.status,
       error_description: flow.errorDescription ?? 'Authorization flow failed',

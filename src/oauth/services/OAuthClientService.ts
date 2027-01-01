@@ -169,13 +169,6 @@ export class OAuthClientService {
         };
       }
 
-      const existingClientForAnotherIssuer = await this.clients.findUnique({
-        where: { clientId: providedClientId },
-      });
-      if (existingClientForAnotherIssuer) {
-        throw new Error('invalid_client_metadata: client_id is already registered for a different issuer');
-      }
-
       // 5. Create new URL-based client record
       const authMethod = fetchedMetadata.token_endpoint_auth_method || 'none';
       const applicationType = fetchedMetadata.application_type || 'web';
@@ -202,12 +195,11 @@ export class OAuthClientService {
       this.logger.info({
         clientId: providedClientId,
         clientName: client.name
-      }, 'URL-based client registered successfully');
+      }, 'URL-based client registration resolved');
 
       return {
         client_id: client.clientId,
         issuer: client.issuer,
-        client_secret: undefined, // URL-based clients don't return secret
         client_name: client.name,
         application_type: client.applicationType,
         redirect_uris: client.redirectUris as string[],
@@ -316,7 +308,16 @@ export class OAuthClientService {
     return prisma.$transaction(async (transaction) => {
       // Serialize every registration transaction, including across application instances.
       await transaction.$executeRaw`LOCK TABLE "oauth_clients" IN SHARE ROW EXCLUSIVE MODE`;
-      const clients = transaction.oAuthClient as unknown as OAuthClientDelegate;
+      const clients = transaction.oAuthClient;
+      if (data.clientId.startsWith('https://')) {
+        const existing = await clients.findUnique({ where: { clientId: data.clientId } });
+        if (existing) {
+          if (existing.issuer !== data.issuer) {
+            throw new Error('invalid_client_metadata: client_id is already registered for a different issuer');
+          }
+          return existing;
+        }
+      }
 
       const registeredClientCount = await clients.count();
       if (registeredClientCount >= this.configuredRegistrationLimit(

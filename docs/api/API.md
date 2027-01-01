@@ -261,6 +261,8 @@ Public Peta Core deployments require `PETA_PUBLIC_URL` set to the canonical exte
 
 `http://localhost:3002` and `https://your-domain.example` are different issuers. Each traditional dynamic-registration request creates a new client within the issuer. URL-based registration may reconcile the same public client metadata within its original issuer, but it never returns a previously stored secret. A ChatGPT test against localhost and the same callback against the production domain therefore produce issuer-specific registrations rather than sharing a confidential client.
 
+URL client auto-registration during GET or POST `/authorize` and the Desk callback also returns HTTP 429 with `temporarily_unavailable` at global limits. Desk status polling reports the same failure. Concurrent registrations of the same URL under one issuer reuse the first row even at capacity.
+
 URL-based Client IDs behave more strictly: the URL itself is the `client_id`, and the current implementation does not allow the same URL-based `client_id` to be registered under another issuer. If you register a URL-based client while testing with localhost, a later registration for the same URL-based `client_id` through the public domain can be rejected.
 
 For production MCP/OAuth clients such as ChatGPT, Claude, or Cursor, configure and test with the final public `/mcp` URL before inviting users. If you need localhost testing, use a separate development database or clear the test OAuth clients, authorization codes, and tokens before reusing the database for the public deployment.
