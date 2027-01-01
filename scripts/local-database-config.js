@@ -50,6 +50,46 @@ export function assertSafeLocalDatabaseConfig(environment, { requireComposePassw
   }
 }
 
+function secureExistingEnvFile(envPath, initial) {
+  if (!initial.isFile()) {
+    throw new Error('.env must be a regular file, not a symbolic link');
+  }
+  const fd = fs.openSync(envPath, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+  try {
+    const file = fs.fstatSync(fd);
+    if (file.dev !== initial.dev || file.ino !== initial.ino || file.nlink !== 1) {
+      throw new Error('.env must be a single, unchanged regular file');
+    }
+    if (typeof process.getuid === 'function' && file.uid !== process.getuid()) {
+      throw new Error('.env must be owned by the current user');
+    }
+    if (file.mode & 0o077) {
+      fs.fchmodSync(fd, 0o600);
+    }
+    const secured = fs.lstatSync(envPath);
+    if (secured.dev !== file.dev || secured.ino !== file.ino || (secured.mode & 0o077)) {
+      throw new Error('Unable to secure .env');
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function createPrivateEnvFile(envPath, contents) {
+  const tempPath = `${envPath}.tmp-${randomBytes(16).toString('hex')}`;
+  const fd = fs.openSync(tempPath, 'wx', 0o600);
+  try {
+    fs.writeFileSync(fd, contents, 'utf8');
+    fs.fchmodSync(fd, 0o600);
+    fs.fsyncSync(fd);
+    // Publish only the complete file and never replace a concurrent creator.
+    fs.linkSync(tempPath, envPath);
+  } finally {
+    fs.closeSync(fd);
+    fs.unlinkSync(tempPath);
+  }
+}
+
 export function ensureLocalEnvFile({
   cwd = process.cwd(),
   environment = process.env,
@@ -58,7 +98,9 @@ export function ensureLocalEnvFile({
   const envPath = path.join(cwd, '.env');
   const envExamplePath = path.join(cwd, '.env.example');
 
-  if (fs.existsSync(envPath)) {
+  const existing = fs.lstatSync(envPath, { throwIfNoEntry: false });
+  if (existing) {
+    secureExistingEnvFile(envPath, existing);
     return { created: false, envPath };
   }
 
@@ -87,6 +129,6 @@ export function ensureLocalEnvFile({
   let contents = replaceEnvAssignment(template, 'PETA_POSTGRES_PASSWORD', password);
   contents = replaceEnvAssignment(contents, 'DATABASE_URL', databaseUrl.toString());
 
-  fs.writeFileSync(envPath, contents, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+  createPrivateEnvFile(envPath, contents);
   return { created: true, envPath };
 }

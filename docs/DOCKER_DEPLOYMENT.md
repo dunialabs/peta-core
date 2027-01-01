@@ -49,7 +49,7 @@ chmod +x docker-deploy.sh
 The script will automatically:
 1. Check Docker environment
 2. Generate random passwords (JWT_SECRET, database password)
-3. Create docker-compose.yml and .env files
+3. Create a private deployment directory and atomically publish `.env` with mode `0600`
 4. Validate separately provisioned Peta Auth runtime-secret files when Peta Auth is enabled
 5. Start all services (PostgreSQL + peta-core + optional peta-auth + Cloudflared)
 6. Wait for health checks to pass
@@ -252,6 +252,10 @@ networks:
 ```
 
 #### 3. Create .env File
+
+Create this file as the deployment user with mode `0600`; do not use a symbolic
+link or share it with group or other users. The automated installer enforces
+these constraints and keeps its deployment directory at mode `0700`.
 
 ```bash
 # ====================================
@@ -739,12 +743,13 @@ docker compose exec -T postgres psql -U peta peta_core_postgres < backup_2025010
 
 ## 🔐 Security Recommendations
 
-1. **Change Default Passwords**: For production, be sure to change all default passwords
-2. **Use HTTPS**: Configure SSL certificates and enable HTTPS
-3. **Firewall Configuration**: Restrict database port (5434) to local access only
-4. **Regular Backups**: Set up automatic backup tasks
-5. **Log Auditing**: Regularly check access logs
-6. **Update Maintenance**: Keep up to date with the latest version
+1. **Protect Environment Secrets**: Keep `.env` current-user-owned with mode `0600` and never use a symbolic link
+2. **Change Default Passwords**: For production, be sure to change all default passwords
+3. **Use HTTPS**: Configure SSL certificates and enable HTTPS
+4. **Firewall Configuration**: Restrict database port (5434) to local access only
+5. **Regular Backups**: Set up automatic backup tasks
+6. **Log Auditing**: Regularly check access logs
+7. **Update Maintenance**: Keep up to date with the latest version
 
 ## 📞 Support and Feedback
 

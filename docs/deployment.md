@@ -79,7 +79,7 @@ The script will:
 
 1. Validate your Docker environment.
 2. Generate deployment secrets such as `JWT_SECRET` and a database password; Peta Auth runtime secrets are provisioned separately and are never generated or printed by this script.
-3. Create a `docker-compose.yml` and `.env` file.
+3. Create a private deployment directory and atomically publish `.env` as a current-user-owned `0600` file.
 4. Validate separately provisioned Peta Auth runtime-secret files when Auth is enabled.
 5. Start PostgreSQL, Peta Core, optional Peta Auth, and optional Cloudflared DDNS.
 6. Wait for basic health checks.
@@ -159,6 +159,7 @@ npm install
 
 # 3. Configure environment
 cp .env.example .env
+chmod 600 .env
 # Edit .env and set required values such as DATABASE_URL and JWT_SECRET
 
 # 4. Build
@@ -201,6 +202,9 @@ pm2 start ecosystem.config.js
 ## Configuration
 
 All configuration is set via environment variables (for example in a `.env` file).
+The Node.js launcher creates `.env` with owner-only permissions, repairs an
+owner-controlled file with broader permissions to `0600`, and refuses symbolic
+links, hard links, non-regular files, or files owned by another user.
 
 ### Key Environment Variables
 
