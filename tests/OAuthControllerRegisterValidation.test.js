@@ -1,5 +1,7 @@
 import { jest } from '@jest/globals';
 
+let registerClientError;
+
 jest.unstable_mockModule('../dist/logger/index.js', () => ({
   createLogger: () => ({ trace: jest.fn(), debug: jest.fn(), info: jest.fn(), warn: jest.fn(), error: jest.fn(), fatal: jest.fn() }),
 }));
@@ -7,7 +9,7 @@ jest.unstable_mockModule('../dist/logger/index.js', () => ({
 jest.unstable_mockModule('../dist/oauth/services/OAuthClientService.js', () => ({
   OAuthClientService: class {
     async registerClient() {
-      throw new Error('invalid_redirect_uri: Invalid redirect_uri: ftp://bad.example/callback');
+      throw registerClientError;
     }
   },
 }));
@@ -30,6 +32,7 @@ const originalPublicUrl = process.env.PETA_PUBLIC_URL;
 describe('OAuthControllerRegisterValidation', () => {
   beforeEach(() => {
     process.env.PETA_PUBLIC_URL = 'https://issuer.example';
+    registerClientError = new Error('invalid_redirect_uri: Invalid redirect_uri: ftp://bad.example/callback');
   });
 
   afterAll(() => {
@@ -61,6 +64,51 @@ describe('OAuthControllerRegisterValidation', () => {
     expect(json).toHaveBeenCalledWith({
       error: 'invalid_redirect_uri',
       error_description: 'Invalid redirect_uri: ftp://bad.example/callback',
+    });
+  });
+
+  test('maps registration capacity exhaustion to 429', async () => {
+    registerClientError = new Error('oauth_registration_capacity_exceeded: OAuth client registration capacity reached');
+    const controller = new OAuthController();
+    const status = jest.fn(() => res);
+    const json = jest.fn(() => res);
+    const setHeader = jest.fn();
+    const res = { status, json, setHeader };
+
+    await controller.register({
+      body: { redirect_uris: ['https://client.example/callback'] },
+      headers: { host: 'issuer.example' },
+      protocol: 'https',
+      get: () => 'issuer.example',
+    }, res);
+
+    expect(status).toHaveBeenCalledWith(429);
+    expect(json).toHaveBeenCalledWith({
+      error: 'temporarily_unavailable',
+      error_description: 'OAuth client registration capacity reached',
+    });
+  });
+
+  test('maps registration rate exhaustion to retryable 429', async () => {
+    registerClientError = new Error('oauth_registration_rate_limited: OAuth client registration rate limit exceeded');
+    const controller = new OAuthController();
+    const status = jest.fn(() => res);
+    const json = jest.fn(() => res);
+    const setHeader = jest.fn();
+    const res = { status, json, setHeader };
+
+    await controller.register({
+      body: { redirect_uris: ['https://client.example/callback'] },
+      headers: { host: 'issuer.example' },
+      protocol: 'https',
+      get: () => 'issuer.example',
+    }, res);
+
+    expect(setHeader).toHaveBeenCalledWith('Retry-After', '60');
+    expect(status).toHaveBeenCalledWith(429);
+    expect(json).toHaveBeenCalledWith({
+      error: 'temporarily_unavailable',
+      error_description: 'OAuth client registration rate limit exceeded',
     });
   });
 });

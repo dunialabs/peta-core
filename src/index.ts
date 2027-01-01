@@ -20,6 +20,7 @@ import { EventCleanupService } from './mcp/core/EventCleanupService.js';
 import { prisma } from './config/prisma.js';
 import * as urlUtils from './utils/urlUtils.js';
 import { OAuthRouter } from './oauth/OAuthRouter.js';
+import { OAUTH_CLIENT_REGISTRATION_LIMITS } from './oauth/types/oauth.types.js';
 import { MCPRouter } from './mcp/MCPRouter.js';
 import { SocketService } from './socket/SocketService.js';
 import { socketNotifier } from './socket/SocketNotifier.js';
@@ -444,6 +445,14 @@ export async function startApplication() {
       res.setHeader('Referrer-Policy', 'no-referrer');
       next();
     });
+
+    // Dynamic registration persists request metadata, so parse it under a narrow endpoint limit.
+    // These parsers run before the larger global parsers and mark matching bodies as consumed.
+    app.use(
+      '/register',
+      express.json({ limit: OAUTH_CLIENT_REGISTRATION_LIMITS.REQUEST_BODY_BYTES }),
+      express.urlencoded({ extended: true, limit: OAUTH_CLIENT_REGISTRATION_LIMITS.REQUEST_BODY_BYTES }),
+    );
 
     // Body parser middleware - must be before middleware that needs to access req.body
     // Increased limit for Skills ZIP file uploads (max 10MB + JSON overhead)

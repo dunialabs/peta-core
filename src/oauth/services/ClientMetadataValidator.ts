@@ -1,4 +1,4 @@
-import type { OAuthClientMetadata } from '../types/oauth.types.js';
+import { OAUTH_CLIENT_REGISTRATION_LIMITS, type OAuthClientMetadata } from '../types/oauth.types.js';
 import type { ClientMetadataValidationResult } from './ClientMetadataFetcher.js';
 
 type MetadataRecord = Record<string, unknown>;
@@ -21,6 +21,9 @@ export class ClientMetadataValidator {
         errorDescription: 'client_id is required and must be a non-empty string',
       };
     }
+    if (clientId.length > OAUTH_CLIENT_REGISTRATION_LIMITS.CLIENT_ID_LENGTH) {
+      return this.invalidMetadata(`client_id must be at most ${OAUTH_CLIENT_REGISTRATION_LIMITS.CLIENT_ID_LENGTH} characters`);
+    }
 
     const clientName = metadata.client_name;
     if (typeof clientName !== 'string' || clientName.length === 0) {
@@ -30,8 +33,16 @@ export class ClientMetadataValidator {
         errorDescription: 'client_name is required and must be a non-empty string',
       };
     }
+    if (clientName.length > OAUTH_CLIENT_REGISTRATION_LIMITS.CLIENT_NAME_LENGTH) {
+      return this.invalidMetadata(`client_name must be at most ${OAUTH_CLIENT_REGISTRATION_LIMITS.CLIENT_NAME_LENGTH} characters`);
+    }
 
-    const redirectUris = this.requiredStringArray(metadata.redirect_uris, 'redirect_uris');
+    const redirectUris = this.requiredStringArray(
+      metadata.redirect_uris,
+      'redirect_uris',
+      OAUTH_CLIENT_REGISTRATION_LIMITS.REDIRECT_URIS,
+      OAUTH_CLIENT_REGISTRATION_LIMITS.URI_LENGTH,
+    );
     if ('error' in redirectUris) {
       return redirectUris.error;
     }
@@ -43,7 +54,11 @@ export class ClientMetadataValidator {
       }
     }
 
-    const grantTypes = this.optionalStringArray(metadata.grant_types, 'grant_types');
+    const grantTypes = this.optionalStringArray(
+      metadata.grant_types,
+      'grant_types',
+      OAUTH_CLIENT_REGISTRATION_LIMITS.GRANT_TYPES,
+    );
     if ('error' in grantTypes) {
       return grantTypes.error;
     }
@@ -56,7 +71,11 @@ export class ClientMetadataValidator {
       };
     }
 
-    const responseTypes = this.optionalStringArray(metadata.response_types, 'response_types');
+    const responseTypes = this.optionalStringArray(
+      metadata.response_types,
+      'response_types',
+      OAUTH_CLIENT_REGISTRATION_LIMITS.RESPONSE_TYPES,
+    );
     if ('error' in responseTypes) {
       return responseTypes.error;
     }
@@ -102,6 +121,9 @@ export class ClientMetadataValidator {
     if (applicationType === 'web' || applicationType === 'native') {
       validatedMetadata.application_type = applicationType;
     }
+    if (typeof metadata.scope === 'string' && metadata.scope.length > OAUTH_CLIENT_REGISTRATION_LIMITS.SCOPE_LENGTH) {
+      return this.invalidMetadata(`scope must be at most ${OAUTH_CLIENT_REGISTRATION_LIMITS.SCOPE_LENGTH} characters`);
+    }
     if (typeof metadata.scope === 'string') {
       validatedMetadata.scope = metadata.scope;
     }
@@ -114,8 +136,17 @@ export class ClientMetadataValidator {
     if (responseTypes.value.length > 0) {
       validatedMetadata.response_types = responseTypes.value;
     }
-    if (Array.isArray(metadata.contacts) && metadata.contacts.every((contact) => typeof contact === 'string')) {
-      validatedMetadata.contacts = metadata.contacts;
+    const contacts = this.optionalStringArray(
+      metadata.contacts,
+      'contacts',
+      OAUTH_CLIENT_REGISTRATION_LIMITS.CONTACTS,
+      OAUTH_CLIENT_REGISTRATION_LIMITS.CONTACT_LENGTH,
+    );
+    if ('error' in contacts) {
+      return contacts.error;
+    }
+    if (contacts.value.length > 0) {
+      validatedMetadata.contacts = contacts.value;
     }
 
     return {
@@ -153,10 +184,10 @@ export class ClientMetadataValidator {
     return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
   }
 
-  private requiredStringArray(value: unknown, field: string):
+  private requiredStringArray(value: unknown, field: string, maximumItems: number, maximumItemLength?: number):
     | { value: string[] }
     | { error: ClientMetadataValidationResult } {
-    const parsed = this.optionalStringArray(value, field);
+    const parsed = this.optionalStringArray(value, field, maximumItems, maximumItemLength);
     if ('error' in parsed) {
       return parsed;
     }
@@ -172,7 +203,7 @@ export class ClientMetadataValidator {
     return parsed;
   }
 
-  private optionalStringArray(value: unknown, field: string):
+  private optionalStringArray(value: unknown, field: string, maximumItems: number, maximumItemLength?: number):
     | { value: string[] }
     | { error: ClientMetadataValidationResult } {
     if (value === undefined) {
@@ -198,7 +229,25 @@ export class ClientMetadataValidator {
         },
       };
     }
+    if (value.length > maximumItems) {
+      return {
+        error: this.invalidMetadata(`${field} must contain at most ${maximumItems} entries`),
+      };
+    }
+    if (maximumItemLength !== undefined && value.some((item) => item.length > maximumItemLength)) {
+      return {
+        error: this.invalidMetadata(`${field} entries must be at most ${maximumItemLength} characters`),
+      };
+    }
     return { value };
+  }
+
+  private invalidMetadata(errorDescription: string): ClientMetadataValidationResult {
+    return {
+      valid: false,
+      error: 'invalid_client_metadata',
+      errorDescription,
+    };
   }
 
   private isRecord(value: unknown): value is MetadataRecord {

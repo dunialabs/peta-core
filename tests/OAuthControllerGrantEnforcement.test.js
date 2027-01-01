@@ -610,6 +610,36 @@ describe('OAuthControllerGrantEnforcement', () => {
     expect(codeCreate).not.toHaveBeenCalled();
   });
 
+  test.each([
+    ['oauth_registration_capacity_exceeded', undefined],
+    ['oauth_registration_rate_limited', '60'],
+  ])('URL client auto-registration reports %s through authorization and Desk', async (code, retryAfter) => {
+    registerClientError = new Error(`${code}: quota reached`);
+    const controller = new OAuthController();
+    const query = authorizeQuery({ client_id: 'https://client.example/metadata.json' });
+    const page = createRes();
+    await controller.showAuthorizePage({ ...createReq(), query }, page);
+    const grant = createRes();
+    await controller.authorize(createReq({ ...query, approved: true, user_token: 'token' }), grant);
+    const flow = deskAuthorizationFlowService.createFlow(query, 'https://issuer.example');
+    const callback = createRes();
+    await controller.deskAuthorizationCallback(createReq({ flow_id: flow.flowId, user_token: 'token' }), callback);
+    for (const response of [page, grant, callback]) {
+      expect(response.statusCode).toBe(429);
+      expect(response.body.error).toBe('temporarily_unavailable');
+      expect(response.headers['Retry-After']).toBe(retryAfter);
+    }
+    const status = createRes();
+    await controller.deskAuthorizationStatus({ query: { flow_id: flow.flowId } }, status);
+    expect(status.statusCode).toBe(429);
+    expect(status.body).toEqual({ status: 'failed', error: 'temporarily_unavailable', error_description: 'quota reached' });
+    const retry = createRes();
+    await controller.deskAuthorizationCallback(createReq({ flow_id: flow.flowId, user_token: 'token' }), retry);
+    expect(retry.statusCode).toBe(429);
+    expect(retry.body).toEqual(status.body);
+    expect(codeCreate).not.toHaveBeenCalled();
+  });
+
   test('authorization maps URL client_id metadata errors to 400', async () => {
     client = null;
     registerClientError = new Error('invalid_client_metadata: client_id is already registered for a different issuer');
